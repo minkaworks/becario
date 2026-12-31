@@ -13,6 +13,9 @@ export function provider(): Provider {
 
 export const isOurs = (name: string | null | undefined, bot = config.name) => new RegExp(`^${bot}-\\d+(-\\d+)?$`).test(name ?? "");
 
+/** ¿Puede haber una VM nuestra olvidada? Al arrancar, y cuando una no se dejó borrar: ocupa 2 GB hasta que se barre. */
+export const orphans = { maybe: true };
+
 export class Sandbox implements AsyncDisposable {
   private constructor(private vm: Machine) {}
 
@@ -39,6 +42,9 @@ export class Sandbox implements AsyncDisposable {
   }
 
   async [Symbol.asyncDispose]() {
-    await this.vm.remove().catch((e) => console.error("no pude borrar la VM:", e instanceof Error ? e.message : e));
+    await this.vm.remove().catch((e) => {
+      orphans.maybe = true;
+      console.error("no pude borrar la VM, la barro luego:", e instanceof Error ? e.message : e);
+    });
   }
 }

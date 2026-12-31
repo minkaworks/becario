@@ -3,7 +3,7 @@ import { authFrom, GitHub } from "./github.ts";
 import { Health } from "./health.ts";
 import { localRepos } from "./repos.ts";
 import { type Job, keyOf, Store } from "./store.ts";
-import { isOurs, provider } from "./sandbox.ts";
+import { isOurs, orphans, provider } from "./sandbox.ts";
 import { Watcher } from "./watch.ts";
 import { limitNote, recover, run } from "./work.ts";
 
@@ -86,14 +86,14 @@ async function watch() {
 }
 
 async function worker() {
-  let swept = false;
   const recovered = new Set<string>();
   while (true) {
     let busy = false;
     try {
-      if (!swept) {
+      // Entre un trabajo y otro no hay ninguna VM en uso: todas las nuestras sobran.
+      if (orphans.maybe) {
         await vms.sweep((name) => isOurs(name));
-        swept = true;
+        orphans.maybe = false;
       }
       for (const [name, repo] of watcher.repos) {
         if (recovered.has(name)) continue;

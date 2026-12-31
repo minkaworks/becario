@@ -173,7 +173,7 @@ export async function solve(repo: Repo, number: number, task: Task, sha: string,
 
 async function prepare(vm: Sandbox, script: string, seconds: number, env: Record<string, string>) {
   const r = await vm.exec(script, seconds, env);
-  if (r.code !== 0) throw new Failure("the repository did not install in a clean sandbox; check its `setup` command", `preparar el repo falló (${r.code}): ${(r.stderr || r.stdout).slice(-400)}`);
+  if (r.code !== 0) throw new Failure("the repository did not install in a clean sandbox. If trying again does not help, check its `setup` command", `preparar el repo falló (${r.code}): ${(r.stderr || r.stdout).slice(-400)}`);
 }
 
 const MAX_WAITS = 4;

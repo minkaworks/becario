@@ -1,0 +1,94 @@
+# Becario
+
+A bot you host yourself. It takes GitHub issues you approve, reproduces the bug in a disposable microVM and opens a draft pull request. It runs [OpenCode](https://opencode.ai) with free models, and needs no domain, webhook or public port.
+
+## Install it
+
+You need Linux with KVM or an Apple Silicon Mac, [Bun](https://bun.sh) 1.3.5 or later, and [microsandbox](https://docs.microsandbox.dev).
+
+```sh
+bun install -g git+https://github.com/minkaworks/becario.git
+becario init --name my-bot    # creates your GitHub App; add --org if an organization owns it
+$EDITOR ~/.config/jr/env      # your OpenRouter key; give it a spending limit
+becario doctor                # says what is missing and how to fix it
+becario run
+```
+
+Each person creates their own GitHub App, so your bot has the name you choose. `becario service` prints a systemd unit, and `becario once` looks for work a single time.
+
+Then add `.github/jr.yml` to the default branch of each repository:
+
+```yaml
+setup: npm ci           # optional; runs with internet, before reading the issue
+test: npm test          # required; runs without internet
+test_files: ^test/      # optional; regular expression that says which files are tests
+image: node:24-bookworm # optional; it must have bash, git and curl
+```
+
+## Use it
+
+Add the `jr` label to an issue, or write `@my-bot fix this`. Only people with write access can start it. It reacts with 👀 in about 10 seconds and keeps one comment up to date with its progress.
+
+- **Try again:** add `jr` again.
+- **Stop it:** close the issue or remove `jr-working` before it publishes.
+- **Review its pull request:** leave your remarks there and add `jr`. It pushes another commit.
+- **Someone already has a pull request for the issue:** it does not compete, unless you mention it with the word `anyway`.
+
+The label shows the result: `jr-done`, `jr-no-change`, `jr-failed`, `jr-stopped` or `jr-rejected`.
+
+## How it works
+
+1. It reads the issue and its approval in one query. If the text changed after the approval, it refuses.
+2. It creates a microVM and runs `setup`, before reading the issue and without any key.
+3. It closes the network, except for the model provider, and checks that it is closed. The VM gets a fake OpenRouter key that is swapped for the real one outside. It never has a GitHub token.
+4. The model writes a test that fails, and the bot posts that failure in the issue. Then the model looks for the fix.
+5. If the suite does not pass, the model gets a second turn. If the model fails, the backup model starts from scratch.
+6. The bot runs the suite with the fix and again without it, to know whether the new test proves anything.
+7. It checks the changed files and commits through the API. It refuses changes to CI, dependencies, agent configuration and symbolic links.
+8. It opens a draft pull request. A person reviews and merges it.
+
+## Options
+
+Set them in `~/.config/jr/env` or in the environment. The environment wins.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `JR_OWNERS` | the App's owner | Other accounts where it can work, separated by commas. It ignores the rest |
+| `JR_MODELS` | GLM 5.3, then Nemotron 3 Ultra | Models in order, separated by commas: `openrouter/…:free`. OpenCode's own free models (`opencode/…-free`) work too, but its terms do not allow unattended use |
+| `JR_ALLOW_PAID` | off | `1` allows models that are not free |
+| `JR_MAX_PER_DAY` | 5 | Jobs per day |
+| `JR_AGENT_SECONDS` | 900 | Longest turn of the model |
+| `JR_REPRODUCE` | on | `0` asks for the test and the fix in one turn |
+| `JR_REVIEW` | off | `1` adds another session that tries to break the fix |
+| `JR_POLL_SECONDS` | 10 | How often it checks GitHub. No changes, no quota spent |
+| `JR_LABEL` | `jr` | The label that starts it |
+| `JR_LISTEN` | off | `127.0.0.1:7140` serves `/healthz` and `/status` |
+| `JR_REPOS_FILE` | none | JSON list with the settings of repositories that have no `.github/jr.yml` |
+| `JR_SANDBOX` | `microsandbox` | Where the VMs run. See below |
+
+## Build on it
+
+Pin a version and call `start` with what is yours. You do not need a fork:
+
+```ts
+import { type Provider, start } from "becario";
+
+const cloud: Provider = { /* create, hasRoom, sweep: see src/machine.ts */ };
+
+await start({ sandboxes: { cloud }, defaults: { JR_SANDBOX: "cloud", JR_NAME: "my-bot" } });
+```
+
+## Limits
+
+- Public repositories only: the VM clones without a token.
+- One issue at a time, in a VM with 2 GB of memory.
+- The model does not read HTML comments or invisible characters in the issue, because the person who approves it cannot see them. This is a filter, not a guarantee.
+- Code inside the VM can lie about its own tests. The pull request's CI and your review are the final check. That CI must not expose secrets to `jr/*` branches.
+- Not tested yet: `init` from start to finish against GitHub, and microsandbox on Linux.
+- Logs and code comments are in Spanish.
+
+## Develop
+
+`make check` runs types and tests. `make build` creates a single binary.
+
+[MIT](LICENSE)

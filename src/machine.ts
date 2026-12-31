@@ -1,0 +1,34 @@
+// Lo que implementa un proveedor de VMs. No lee config.ts: una extensión lo importa antes de que exista la configuración.
+
+export type Out = { stdout: string; stderr: string; code: number };
+
+/** Una máquina desechable. Se borra siempre, también si algo falla. */
+export interface Machine {
+  exec(script: string, seconds: number, env?: Record<string, string>): Promise<Out>;
+  /** Desde aquí solo se habla con `host`. `keyed`: el proveedor pide llave, y la VM recibe una falsa que se cambia por la real afuera. */
+  close(host: string, keyed: boolean): Promise<void>;
+  remove(): Promise<void>;
+}
+
+export interface Provider {
+  create(name: string, image?: string): Promise<Machine>;
+  /** ¿Cabe otra máquina ahora? */
+  hasRoom(): Promise<boolean>;
+  /** Borra las que dejó una corrida cortada. `ours` dice si un nombre es de una VM de este bot: las demás no se tocan. */
+  sweep(ours: (name: string | null | undefined) => boolean): Promise<void>;
+}
+
+const MAX_OUTPUT = 20 << 20;
+
+/** Lo que recibe un programa hijo: nunca la llave de la GitHub App. */
+export function childEnv(env: Record<string, string | undefined>, extra: Record<string, string>, keep: string[] = []): Record<string, string> {
+  const out: Record<string, string> = { ...extra };
+  for (const k of ["PATH", "HOME", "LANG", ...keep]) if (env[k]) out[k] = env[k]!;
+  return out;
+}
+
+export async function runCommand(argv: string[], env: Record<string, string>, seconds: number): Promise<Out> {
+  const p = Bun.spawn(argv, { env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: seconds * 1000, maxBuffer: MAX_OUTPUT });
+  const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { stdout, stderr, code };
+}

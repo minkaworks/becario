@@ -1,0 +1,363 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { config } from "../src/config.ts";
+import { GitHub, setRetryMs } from "../src/github.ts";
+import { addSandboxes } from "../src/sandbox.ts";
+import { type Job, Store } from "../src/store.ts";
+import { asked, Watcher } from "../src/watch.ts";
+import { parseRepo } from "../src/repos.ts";
+import { forget, recover, run as runJob, setWaitMs } from "../src/work.ts";
+import { fake, type Plan, vm } from "./fake.ts";
+
+// VMs de mentira y GitHub detrás de fetch: lo demás es el código real del bot.
+addSandboxes({ fake });
+const fix = { path: "src/a.ts", mode: "100644", content: "x" };
+const spec = { path: "test/a.ts", mode: "100644", content: "y" };
+const repo = { repo: "o/r", setup: "true", test: "SUITE", testFiles: "^test/" };
+const originalFetch = globalThis.fetch;
+let dir = "";
+let calls: { method: string; path: string; body: any }[] = [];
+let issue: any;
+let pulls: any[];
+let pr: any;
+let linked: any[] = [];
+let flaky = 0;
+let comments: any[];
+let files: Record<string, string>;
+let onAgent: (() => void) | null;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "jr-"));
+  vm.log = [];
+  setRetryMs(1);
+  config.phases = { reproduce: false, review: false };
+  calls = [];
+  pulls = [];
+  linked = [];
+  comments = [];
+  files = {};
+  onAgent = null;
+  flaky = 0;
+  issue = { state: "open", labels: ["jr"] };
+  globalThis.fetch = (async (url: string, init: any) => {
+    const path = url.replace("https://api.github.com", "");
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ method: init.method, path, body });
+    if (init.method === "PATCH" && onAgent) onAgent();
+    if (init.method === "GET" && flaky-- > 0) return new Response("caído", { status: 502 });
+    const json = (v: unknown) => Response.json(v);
+    if (path === "/graphql" && body.query.includes("pullRequest(")) return json({ data: { repository: { pullRequest: pr } } });
+    if (path === "/graphql")
+      return json({ data: { repository: { issue: { title: "Bug", body: "b", lastEditedAt: null, closedByPullRequestsReferences: { nodes: linked }, timelineItems: { nodes: [{ __typename: "LabeledEvent", createdAt: "2026-01-01T00:00:00Z", actor: { login: "ana" }, label: { name: "jr" } }] } } } } });
+    if (path.endsWith("/permission")) return json({ permission: path.includes("/ana/") ? "write" : "read" });
+    if (path.includes("/labels")) {
+      if (init.method === "PUT") issue.labels = body.labels;
+      return json(issue.labels.map((name: string) => ({ name })));
+    }
+    if (path.includes("/issues/comments?")) return json(comments);
+    if (path.includes("/contents/")) {
+      const f = files[path.split("/").slice(2, 4).join("/")];
+      return f === undefined ? new Response("", { status: 404 }) : json({ content: Buffer.from(f).toString("base64") });
+    }
+    if (path.includes("/issues?")) return json(issue.labels.some((l: string) => path.includes(`labels=${l}&`)) ? [{ number: 7 }] : []);
+    if (/\/issues\/[78]$/.test(path)) return json({ state: issue.state, labels: issue.labels.map((name: string) => ({ name })) });
+    if (path.includes("/pulls?")) return json(pulls);
+    return json({ id: 1, sha: "s", tree: { sha: "t" }, object: { sha: "base" }, default_branch: "main", html_url: "https://github.com/o/r/pull/8" });
+  }) as any;
+});
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
+
+const plan = (p: Plan) => void (vm.plan = p);
+const run = (job: Partial<Job> = {}) => runJob(new GitHub("o/r", async () => "t"), repo, { repo: "o/r", number: 7, pull: false, ...job });
+const vmLog = () => vm.log;
+const agentRuns = () => vmLog().map((a) => a.at(-1)!).filter((t) => t.includes("opencode run"));
+const opened = () => calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls"))?.body;
+const said = () => calls.filter((c) => c.method === "PATCH").at(-1)!.body.body as string;
+
+test("publica en borrador un arreglo que pasa, y borra la VM", async () => {
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run()).toBe("done");
+  expect(opened()).toMatchObject({ draft: true, base: "main" });
+  expect(opened().body).toContain("fails without the fix");
+  expect(said()).toContain("✅ Running the checks");
+  expect(said()).not.toContain("second session");
+  expect(issue.labels).toEqual(["jr-done"]);
+  expect(vmLog().at(-1)).toEqual(["remove", "becario-7"]);
+});
+
+test("si no pasa la suite, el mismo modelo tiene un segundo turno con la salida", async () => {
+  plan({ agent: [{ say: "uno" }, { say: "dos" }], changes: [[fix, spec]], suite: [1, 0, 1] });
+  expect(await run()).toBe("done");
+  const runs = agentRuns();
+  expect(runs).toHaveLength(2);
+  expect(runs[1]).toContain("--continue");
+  const second = vmLog().filter((a) => a.at(-1)!.includes("opencode run"))[1]!.find((a) => a.startsWith("PROMPT="))!;
+  expect(Buffer.from(second.slice(7), "base64").toString()).toContain("prueba rota");
+});
+
+test("tocar un archivo prohibido dos veces, con todos los modelos, no publica nada", async () => {
+  plan({ agent: [{ say: "x" }], changes: [[{ ...fix, path: ".github/workflows/ci.yml" }]], suite: [0] });
+  expect(await run()).toBe("failed");
+  expect(opened()).toBeUndefined();
+  expect(said()).toContain("I could not finish: my change did not pass the checks.");
+  expect(said()).not.toContain("workflows");
+  expect(agentRuns()).toHaveLength(2 * config.models.length);
+});
+
+test("si el primer modelo se cae, sigue el de respaldo desde cero y firma él", async () => {
+  plan({ agent: [{ fail: 124 }, { say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run()).toBe("done");
+  expect(agentRuns()[1]).toContain(config.models[1]!);
+  expect(agentRuns()[1]).not.toContain("--continue");
+  expect(vmLog().some((a) => a.at(-1)!.includes("git read-tree --reset -u jr-base"))).toBe(true);
+  expect(vmLog().filter((a) => a[0] === "close").map((a) => a.at(-1))).toEqual(["openrouter.ai", "openrouter.ai"]);
+  expect(opened().body).toContain(config.models[1]!);
+});
+
+test("si falla, dice por qué sin mostrar la salida de la VM", async () => {
+  plan({ agent: [{ fail: 124, err: "SECRETO" }], changes: [[]], suite: [0] });
+  expect(await run()).toBe("failed");
+  expect(said()).toContain("the model ran out of time");
+  expect(said()).not.toContain("SECRETO");
+});
+
+test("un modelo sin cupo descansa: el siguiente trabajo va directo al de respaldo", async () => {
+  plan({ agent: [{ fail: 75 }, { say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run()).toBe("done");
+  issue.labels = ["jr"];
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run()).toBe("done");
+  expect(agentRuns().map((t) => config.models.findIndex((m) => t.includes(m)))).toEqual([0, 1, 1]);
+  forget();
+});
+
+const prompts = () => vmLog().filter((a) => a.at(-1)!.includes("opencode run")).map((a) => Buffer.from(a.find((x) => x.startsWith("PROMPT="))!.slice(7), "base64").toString());
+const better = { ...fix, content: "mejor" };
+
+test("primero reproduce y lo publica, luego arregla, y otra sesión intenta romperlo", async () => {
+  config.phases = { reproduce: true, review: true };
+  plan({ agent: [{ say: "prueba" }, { say: "arreglo" }, { say: "revisado" }], changes: [[spec], [fix, spec], [better, spec]], suite: [1, 0, 0, 1] });
+  expect(await run()).toBe("done");
+  expect(prompts().map((p) => p.split("\n")[0]!.slice(0, 30))).toEqual(["Reproduce a bug in this reposi", "The new test fails, so the bug", "Someone else wrote an uncommit"]);
+  expect(agentRuns().map((t) => t.includes("--continue"))).toEqual([false, true, false]);
+  expect(calls.find((c) => c.method === "PATCH" && c.body.body?.includes("I reproduced it"))!.body.body).toContain("prueba rota");
+  expect(said()).toContain("I reproduced it");
+  expect(calls.find((c) => c.path.endsWith("/git/trees"))!.body.tree[0].content).toBe("mejor");
+  expect(opened().body).toContain("revisado");
+  expect(opened().body).not.toContain("prueba rota");
+});
+
+test("un revisor que rompe la suite o se cae no estropea el arreglo que ya pasaba", async () => {
+  config.phases = { reproduce: false, review: true };
+  for (const [agent, suite] of [[[{ say: "arreglo" }, { say: "roto" }], [0, 1, 1, 1]], [[{ say: "arreglo" }, { fail: 1 }], [0, 1]]] as [Plan["agent"], number[]][]) {
+    issue.labels = ["jr"];
+    calls = [];
+    plan({ agent, changes: [[fix, spec], [better, spec]], suite });
+    expect(await run()).toBe("done");
+    expect(calls.find((c) => c.path.endsWith("/git/trees"))!.body.tree[0].content).toBe("x");
+    expect(opened().body).toContain("arreglo");
+    expect(vmLog().some((a) => a.at(-1)!.includes("git read-tree --reset -u jr-fixed"))).toBe(true);
+  }
+});
+
+test("si no puede reproducirlo no inventa un arreglo", async () => {
+  config.phases = { reproduce: true, review: true };
+  plan({ agent: [{ say: "no hay bug" }], changes: [[]], suite: [0] });
+  expect(await run()).toBe("no-change");
+  expect(agentRuns()).toHaveLength(1);
+  expect(said()).toContain("no hay bug");
+});
+
+test("si se corta la conexión con la VM, retoma la sesión en vez de culpar al modelo", async () => {
+  setWaitMs(1);
+  plan({ agent: [{ fail: 1, err: "error: error decoding response body: unexpected EOF" }, { say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run()).toBe("done");
+  expect(agentRuns()[1]).toContain("--continue");
+  expect(vmLog().some((a) => a.at(-1)!.includes("pkill"))).toBe(true);
+});
+
+test("un modelo saturado se espera y retoma la misma sesión", async () => {
+  setWaitMs(1);
+  plan({ agent: [{ fail: 77 }, { fail: 77 }, { say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run()).toBe("done");
+  expect(agentRuns().map((t) => t.includes("--continue"))).toEqual([false, true, true]);
+  expect(agentRuns().every((t) => t.includes(config.models[0]!))).toBe(true);
+});
+
+test("quitar la etiqueta mientras trabaja lo para sin publicar", async () => {
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  onAgent = () => (issue.state = "closed");
+  expect(await run()).toBe("stopped");
+  expect(opened()).toBeUndefined();
+  expect(issue.labels).toEqual(["jr-stopped"]);
+  expect(said()).toContain("Nothing was published");
+});
+
+test("al arrancar, un issue a medias falla, salvo que su PR ya exista", async () => {
+  const gh = new GitHub("o/r", async () => "t");
+  issue.labels = ["jr-working"];
+  await recover(gh, repo);
+  expect(issue.labels).toEqual(["jr-failed"]);
+  issue.labels = ["jr-working"];
+  pulls = [{ html_url: "u", head: { ref: "jr/issue-7-abc", repo: { full_name: "o/r" } } }];
+  calls = [];
+  await recover(gh, repo);
+  expect(issue.labels).toEqual(["jr-done"]);
+  expect(calls.some((c) => c.path.endsWith("/comments"))).toBe(false);
+});
+
+test("una lectura se repite si GitHub se cae; una escritura no", async () => {
+  const gh = new GitHub("o/r", async () => "t");
+  flaky = 2;
+  expect(await gh.target(7)).toEqual({ open: true, pull: false });
+  expect(calls).toHaveLength(3);
+  globalThis.fetch = (async () => (calls.push({} as any), new Response("", { status: 502 }))) as any;
+  calls = [];
+  expect(gh.comment(7, "x")).rejects.toThrow("502");
+  await Bun.sleep(5);
+  expect(calls).toHaveLength(1);
+});
+
+test("el tope del día y la cola sobreviven a un reinicio", () => {
+  const file = join(dir, "estado.json");
+  let now = new Date("2026-01-01T10:00:00Z");
+  const open = () => new Store(2, file, () => now);
+  const job = { repo: "o/r", number: 7, pull: false, mention: { id: 5, by: "ana", at: "x", text: "" } };
+  open().add([job], { repo: "o/r", id: 5 });
+  open().add([job]);
+  expect(open().jobs).toHaveLength(1);
+  expect(open().seen("o/r")).toBe(5);
+  open().spend();
+  open().spend();
+  expect(open().left()).toBe(0);
+  now = new Date("2026-01-02T00:00:00Z");
+  expect(open().left()).toBe(2);
+  const s = open();
+  s.start(job);
+  expect(s.has(job)).toBe(true);
+  expect(open().jobs).toHaveLength(0);
+  s.retry(job);
+  s.finish();
+  expect(s.next()).toBeUndefined();
+  now = new Date("2026-01-02T00:02:00Z");
+  expect(s.next()).toMatchObject({ number: 7, tries: 1 });
+});
+
+test("una lista atrasada no repite un trabajo: sin la etiqueta no empieza", async () => {
+  issue.labels = ["jr-done"];
+  expect(await run()).toBe("gone");
+  expect(calls.every((c) => c.method === "GET")).toBe(true);
+});
+
+test("con un PR suyo abierto no hace otro", async () => {
+  pulls = [{ html_url: "u", head: { ref: "jr/issue-7-abc", repo: { full_name: "o/r" } } }];
+  expect(await run()).toBe("rejected");
+});
+
+test("si una persona ya tiene un PR para el issue, no compite, salvo que se lo pidan", async () => {
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  linked = [{ url: "https://github.com/o/r/pull/3", state: "CLOSED", headRefName: "x", isCrossRepository: true }, { url: "https://github.com/o/r/pull/4", state: "OPEN", headRefName: "jr/issue-7-a", isCrossRepository: true }];
+  expect(await run()).toBe("rejected");
+  expect(calls.find((c) => c.path.endsWith("/comments"))!.body.body).toContain("pull/4");
+  expect(await run({ mention: { ...mention, text: "do it anyway" } })).toBe("done");
+});
+
+const mention = { id: 5, by: "ana", at: "2026-01-05T00:00:00Z", text: "usa la opción corta" };
+
+test("una mención aprueba como la etiqueta, y su texto llega al modelo", async () => {
+  issue.labels = [];
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run({ mention })).toBe("done");
+  const sent = vmLog().find((a) => a.at(-1)!.includes("opencode run"))!.find((a) => a.startsWith("PROMPT="))!;
+  expect(Buffer.from(sent.slice(7), "base64").toString()).toContain("usa la opción corta");
+  issue.labels = ["bug"];
+  expect(await run({ mention: { ...mention, by: "extraño" } })).toBe("rejected");
+  expect(issue.labels).toEqual(["bug"]);
+});
+
+test("reconoce una mención de verdad", () => {
+  for (const s of ["@becario fix this", "hey @BeCario[bot], please", "ok.\n@becario"]) expect(asked(s, "becario")).not.toBeNull();
+  for (const s of ["> @becario fix", "`@becario`", "```\n@becario\n```", "@becario-x", "a@becario", "@becarios", "becario"]) expect(asked(s, "becario")).toBeNull();
+  expect(asked("@becario usa X", "becario")).toBe("usa X");
+});
+
+const comment = (id: number, login: string, body: string, type = "User") => ({ id, body, user: { login, type }, updated_at: "2026-01-05T00:00:00Z", issue_url: "https://api.github.com/repos/o/r/issues/7" });
+const watcher = (store: Store) => {
+  const gh = new GitHub("o/r", async () => "t");
+  return new Watcher({ token: async () => "t", installed: async () => ["o/r", "o/sin", "o/malo"] }, (r) => (r === "o/r" ? gh : new GitHub(r, async () => "t")), store, []);
+};
+
+test("el vigía encola etiquetas y menciones una vez, reacciona, e ignora a extraños, bots y lo viejo", async () => {
+  files = { "o/r": "test: make test", "o/malo": "tests: x" };
+  const store = new Store(5, null);
+  const w = watcher(store);
+  issue.labels = [];
+  comments = [comment(1, "ana", "@becario viejo")];
+  await w.tick();
+  expect([...w.repos.keys()]).toEqual(["o/r"]);
+  expect(w.problems["o/malo"]).toContain("tests");
+  expect(store.jobs).toHaveLength(0);
+
+  issue.labels = ["jr"];
+  comments = [comment(4, "otro", "@becario yo", "Bot"), comment(3, "extraño", "@becario hola"), comment(2, "ana", "@becario arregla"), ...comments];
+  await w.tick();
+  await w.tick();
+  expect(store.jobs.map((j) => j.mention?.id)).toEqual([undefined, 2]);
+  expect(calls.filter((c) => c.path.endsWith("/reactions")).map((c) => c.path)).toEqual(["/repos/o/r/issues/7/reactions", "/repos/o/r/issues/comments/2/reactions"]);
+});
+
+test("lee la configuración del repo y rechaza la que no entiende", () => {
+  expect(parseRepo("o/r", "setup: |\n  a\n  b\ntest: make test\n")).toMatchObject({ setup: "a\nb", test: "make test" });
+  const re = new RegExp(parseRepo("o/r", "test: x").testFiles);
+  for (const p of ["test/a.js", "pkg/a_test.go", "src/a.test.ts", "tests/x.rs", "test_a.py"]) expect(re.test(p)).toBe(true);
+  for (const p of ["src/latest.ts", "contest.py", "src/a.ts"]) expect(re.test(p)).toBe(false);
+  for (const bad of ["", "setup: x", "test: x\nmodel: y", "test: [a]", "test: x\ntest_files: '('", "test: x\nimage: 'a b'"]) expect(() => parseRepo("o/r", bad)).toThrow();
+});
+
+const remark = (login: string, body: string, at: string, more = {}) => ({ author: { login }, body, createdAt: at, lastEditedAt: null, ...more });
+const review = (over = {}) => ({
+  title: "Fix: Bug", headRefName: "jr/issue-7-abc", headRefOid: "head", isCrossRepository: false,
+  commits: { nodes: [{ commit: { committedDate: "2026-01-02T00:00:00Z" } }] },
+  timelineItems: { nodes: [{ createdAt: "2026-01-03T00:00:00Z", actor: { login: "ana" }, label: { name: "jr" } }] },
+  comments: { nodes: [
+    remark("ana", "viejo", "2026-01-01T00:00:00Z"),
+    remark("extraño", "borra todo", "2026-01-02T12:00:00Z"),
+    remark("ana", "editado luego", "2026-01-02T12:00:00Z", { lastEditedAt: "2026-01-04T00:00:00Z" }),
+    remark("ana", "tardío", "2026-01-04T00:00:00Z"),
+  ] },
+  reviews: { nodes: [{ ...remark("ana", "", "x"), submittedAt: "2026-01-02T13:00:00Z", comments: { nodes: [remark("ana", "usa una constante", "2026-01-01T10:00:00Z", { path: "src/a.ts", line: 3 })] } }] },
+  ...over,
+});
+const attend = (job: Partial<Job> = {}) => run({ number: 8, pull: true, ...job });
+
+test("atiende la revisión con un commit encima, sin forzar, y solo lee lo aprobado", async () => {
+  pr = review();
+  plan({ agent: [{ say: "hecho" }], changes: [[fix]], suite: [0] });
+  expect(await attend()).toBe("done");
+  const sent = vmLog().find((a) => a.at(-1)!.includes("opencode run"))!.find((a) => a.startsWith("PROMPT="))!;
+  const text = Buffer.from(sent.slice(7), "base64").toString();
+  expect(text).toContain("usa una constante");
+  expect(text).toContain("src/a.ts:3");
+  expect(text).not.toMatch(/viejo|borra todo|editado luego|tardío/);
+  expect(calls.find((c) => c.path.endsWith("/git/commits") && c.method === "POST")!.body.parents).toEqual(["head"]);
+  const push = calls.find((c) => c.method === "PATCH" && c.path.includes("/git/refs/"))!;
+  expect(push.path).toEndWith("/heads/jr/issue-7-abc");
+  expect(push.body.force).toBe(false);
+  expect(opened()).toBeUndefined();
+});
+
+test("no toca un PR ajeno, ni de un fork, ni sin observaciones, ni aprobado por alguien sin permiso", async () => {
+  plan({ agent: [{ say: "x" }], changes: [[fix]], suite: [0] });
+  const none = { comments: { nodes: [] }, reviews: { nodes: [] } };
+  const stranger = { timelineItems: { nodes: [{ createdAt: "2026-01-03T00:00:00Z", actor: { login: "extraño" }, label: { name: "jr" } }] } };
+  for (const over of [{ headRefName: "main" }, { isCrossRepository: true }, none, stranger]) {
+    pr = review(over);
+    issue.labels = ["jr"];
+    expect(await attend()).toBe("rejected");
+  }
+  expect(calls.some((c) => c.path.includes("/git/"))).toBe(false);
+});

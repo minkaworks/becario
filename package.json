@@ -8,7 +8,7 @@
   "bin": { "becario": "src/main.ts" },
   "exports": "./src/index.ts",
   "files": ["src", "vm"],
-  "engines": { "bun": ">=1.3.5" },
+  "engines": { "bun": ">=1.4.5" },
   "scripts": {
     "start": "bun src/main.ts",
     "once": "bun src/main.ts once",

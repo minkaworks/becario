@@ -4,7 +4,7 @@ A bot you host yourself. It takes GitHub issues you approve, reproduces the bug 
 
 ## Install it
 
-You need Linux with KVM or an Apple Silicon Mac, [Bun](https://bun.sh) 1.3.5 or later, and [microsandbox](https://docs.microsandbox.dev).
+You need Linux with KVM or an Apple Silicon Mac, [Bun](https://bun.sh) 1.4.5 or later, and [microsandbox](https://docs.microsandbox.dev).
 
 ```sh
 bun install -g git+https://github.com/minkaworks/becario.git

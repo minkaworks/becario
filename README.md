@@ -86,7 +86,6 @@ await start({ sandboxes: { cloud }, defaults: { BECARIO_SANDBOX: "cloud", BECARI
 - One issue at a time, in a VM with 2 GB of memory.
 - The model does not read HTML comments or invisible characters in the issue, because the person who approves it cannot see them. This is a filter, not a guarantee.
 - Code inside the VM can lie about its own tests. The pull request's CI and your review are the final check. That CI must not expose secrets to `becario/*` branches.
-- Not tested yet: `init` from start to finish against the real GitHub.
 - Logs and code comments are in Spanish.
 
 ## Develop

@@ -1,0 +1,23 @@
+name: microsandbox on Linux
+on:
+  pull_request:
+    paths: [src/microsandbox.ts, src/machine.ts, test/real/**, .github/workflows/microsandbox.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real:
+    # Always a GitHub runner: it has KVM, and it is thrown away afterwards.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: sudo chmod 666 /dev/kvm
+      - run: |
+          curl -fsSL https://install.microsandbox.dev | sh
+          echo "$HOME/.microsandbox/bin" >> "$GITHUB_PATH"
+      - run: msb --version && msb doctor
+      - run: make real

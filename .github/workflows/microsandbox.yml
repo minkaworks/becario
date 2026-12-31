@@ -7,7 +7,8 @@ permissions:
   contents: read
 jobs:
   real:
-    # Always a GitHub runner: it has KVM, and it is thrown away afterwards.
+    # Always a GitHub runner: it has KVM, and it is thrown away afterwards. They are free for public repositories.
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

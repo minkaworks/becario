@@ -25,10 +25,11 @@ export async function init(args: string[]) {
   const value = (flag: string) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
   const org = value("--org");
   const name = value("--name");
-  if (!name || !/^[a-z0-9][a-z0-9-]{1,32}$/i.test(name)) throw new Error("usage: init --name <bot-name> [--org <organization>]   (the name must be unique on GitHub)");
+  if (!name || !/^[a-z0-9][a-z0-9-]{1,32}$/i.test(name)) throw new Error("usage: init --name <bot-name> [--org <organization>] [--port <port>]   (the name must be unique on GitHub)");
   if (org && !/^[\w-]+$/.test(org)) throw new Error("--org is not a valid organization");
   if (existsSync(APP_FILE)) throw new Error(`${APP_FILE} already exists. Move it away to create another bot`);
-  const port = 4747;
+  const port = Number(value("--port") ?? 4747);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("--port must be a number from 1024 to 65535");
   const state = crypto.randomUUID();
   const target = org ? `https://github.com/organizations/${org}/settings/apps/new` : "https://github.com/settings/apps/new";
   const done = Promise.withResolvers<void>();

@@ -1,7 +1,7 @@
 import { config } from "./config.ts";
 import type { Auth, GitHub } from "./github.ts";
 import { canWrite } from "./policy.ts";
-import { parseRepo, REPO_FILE, type Repo } from "./repos.ts";
+import { parseRepo, readRepoFile, REPO_FILE, type Repo } from "./repos.ts";
 import type { Job, Store } from "./store.ts";
 
 /** Lo que pide una mención, o null si no lo es. Una cita o un bloque de código que nombre al bot no cuentan. */
@@ -26,7 +26,7 @@ export class Watcher {
 
   constructor(private auth: Auth, private client: (repo: string) => GitHub, private store: Store, private local: Repo[], private now = Date.now) {}
 
-  /** Repos donde está instalada la App y que tienen su `.github/jr.yml`, más los del servidor. */
+  /** Repos donde está instalada la App y que tienen su `.github/becario.yml`, más los del servidor. */
   async discover() {
     if (this.now() < this.nextLook) return;
     const found = new Map(this.local.map((r) => [r.repo, r]));
@@ -34,7 +34,7 @@ export class Watcher {
     for (const name of await this.auth.installed(config.owners)) {
       if (found.has(name)) continue;
       try {
-        const yaml = await this.client(name).file(REPO_FILE);
+        const yaml = await readRepoFile(this.client(name));
         if (yaml !== null) found.set(name, parseRepo(name, yaml));
       } catch (e) {
         problems[name] = e instanceof Error ? e.message : String(e);

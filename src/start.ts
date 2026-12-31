@@ -1,7 +1,7 @@
 import type { Provider } from "./machine.ts";
 
 export type Extension = {
-  /** Proveedores de VMs propios. Se eligen con JR_SANDBOX, igual que `microsandbox`. */
+  /** Proveedores de VMs propios. Se eligen con BECARIO_SANDBOX, igual que `microsandbox`. */
   sandboxes?: Record<string, Provider>;
   /** Opciones por defecto, con los nombres de las variables de entorno. El entorno y la carpeta de la instalación mandan. */
   defaults?: Record<string, string>;
@@ -11,8 +11,8 @@ export type Extension = {
 export async function start({ sandboxes = {}, defaults = {} }: Extension = {}, argv = process.argv.slice(2)) {
   const [command = "run", ...args] = argv;
   try {
-    await import("./home.ts");
-    for (const [k, v] of Object.entries(defaults)) process.env[k] ??= v;
+    const { fill } = await import("./home.ts");
+    fill(process.env, defaults);
     const vms = async () => (await import("./sandbox.ts")).addSandboxes(sandboxes);
     if (command === "run") {
       await vms();

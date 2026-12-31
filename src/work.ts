@@ -13,8 +13,8 @@ const b64 = (s: string) => Buffer.from(s).toString("base64");
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const DIR = "/root/work/repo";
 /** El árbol tras el `setup`: lo que cambie una instalación no es obra del modelo. */
-const BASE = "jr-base";
-const FIXED = "jr-fixed";
+const BASE = "becario-base";
+const FIXED = "becario-fixed";
 /** OpenCode trae Bun adentro: el recolector corre también en imágenes sin Node. */
 const NODE = "BUN_BE_BUN=1 opencode";
 /** La suite puede tener varias líneas: corre como un script aparte que corta en el primer error. */
@@ -61,7 +61,7 @@ async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Pr
       return end;
     }
     await progress.at("publish");
-    const branch = `jr/issue-${number}-${Date.now().toString(36)}`;
+    const branch = `becario/issue-${number}-${Date.now().toString(36)}`;
     const url = await gh.openPull(base, branch, r.changes, pullTitle(issue.title, r.summary), pullBody(number, r));
     end = "done";
     await progress.end(true, `I opened a draft pull request: ${url}`);

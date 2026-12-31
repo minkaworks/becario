@@ -29,7 +29,7 @@ let files: Record<string, string>;
 let onAgent: (() => void) | null;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "jr-"));
+  dir = mkdtempSync(join(tmpdir(), "becario-"));
   vm.log = [];
   setRetryMs(1);
   config.phases = { reproduce: false, review: false };
@@ -40,7 +40,7 @@ beforeEach(() => {
   files = {};
   onAgent = null;
   flaky = 0;
-  issue = { state: "open", labels: ["jr"] };
+  issue = { state: "open", labels: ["becario"] };
   globalThis.fetch = (async (url: string, init: any) => {
     const path = url.replace("https://api.github.com", "");
     const body = init.body ? JSON.parse(init.body) : null;
@@ -50,7 +50,7 @@ beforeEach(() => {
     const json = (v: unknown) => Response.json(v);
     if (path === "/graphql" && body.query.includes("pullRequest(")) return json({ data: { repository: { pullRequest: pr } } });
     if (path === "/graphql")
-      return json({ data: { repository: { issue: { title: "Bug", body: "b", lastEditedAt: null, closedByPullRequestsReferences: { nodes: linked }, timelineItems: { nodes: [{ __typename: "LabeledEvent", createdAt: "2026-01-01T00:00:00Z", actor: { login: "ana" }, label: { name: "jr" } }] } } } } });
+      return json({ data: { repository: { issue: { title: "Bug", body: "b", lastEditedAt: null, closedByPullRequestsReferences: { nodes: linked }, timelineItems: { nodes: [{ __typename: "LabeledEvent", createdAt: "2026-01-01T00:00:00Z", actor: { login: "ana" }, label: { name: "becario" } }] } } } } });
     if (path.endsWith("/permission")) return json({ permission: path.includes("/ana/") ? "write" : "read" });
     if (path.includes("/labels")) {
       if (init.method === "PUT") issue.labels = body.labels;
@@ -58,7 +58,8 @@ beforeEach(() => {
     }
     if (path.includes("/issues/comments?")) return json(comments);
     if (path.includes("/contents/")) {
-      const f = files[path.split("/").slice(2, 4).join("/")];
+      const repo = path.split("/").slice(2, 4).join("/");
+      const f = files[path.endsWith("/becario.yml") ? repo : `${repo}:${path.split("/").at(-1)}`];
       return f === undefined ? new Response("", { status: 404 }) : json({ content: Buffer.from(f).toString("base64") });
     }
     if (path.includes("/issues?")) return json(issue.labels.some((l: string) => path.includes(`labels=${l}&`)) ? [{ number: 7 }] : []);
@@ -85,7 +86,7 @@ test("publica en borrador un arreglo que pasa, y borra la VM", async () => {
   expect(opened().body).toContain("fails without the fix");
   expect(said()).toContain("✅ Running the checks");
   expect(said()).not.toContain("second session");
-  expect(issue.labels).toEqual(["jr-done"]);
+  expect(issue.labels).toEqual(["becario-done"]);
   expect(vmLog().at(-1)).toEqual(["remove", "becario-7"]);
 });
 
@@ -113,7 +114,7 @@ test("si el primer modelo se cae, sigue el de respaldo desde cero y firma él", 
   expect(await run()).toBe("done");
   expect(agentRuns()[1]).toContain(config.models[1]!);
   expect(agentRuns()[1]).not.toContain("--continue");
-  expect(vmLog().some((a) => a.at(-1)!.includes("git read-tree --reset -u jr-base"))).toBe(true);
+  expect(vmLog().some((a) => a.at(-1)!.includes("git read-tree --reset -u becario-base"))).toBe(true);
   expect(vmLog().filter((a) => a[0] === "close").map((a) => a.at(-1))).toEqual(["openrouter.ai", "openrouter.ai"]);
   expect(opened().body).toContain(config.models[1]!);
 });
@@ -128,7 +129,7 @@ test("si falla, dice por qué sin mostrar la salida de la VM", async () => {
 test("un modelo sin cupo descansa: el siguiente trabajo va directo al de respaldo", async () => {
   plan({ agent: [{ fail: 75 }, { say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
   expect(await run()).toBe("done");
-  issue.labels = ["jr"];
+  issue.labels = ["becario"];
   plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
   expect(await run()).toBe("done");
   expect(agentRuns().map((t) => config.models.findIndex((m) => t.includes(m)))).toEqual([0, 1, 1]);
@@ -154,13 +155,13 @@ test("primero reproduce y lo publica, luego arregla, y otra sesión intenta romp
 test("un revisor que rompe la suite o se cae no estropea el arreglo que ya pasaba", async () => {
   config.phases = { reproduce: false, review: true };
   for (const [agent, suite] of [[[{ say: "arreglo" }, { say: "roto" }], [0, 1, 1, 1]], [[{ say: "arreglo" }, { fail: 1 }], [0, 1]]] as [Plan["agent"], number[]][]) {
-    issue.labels = ["jr"];
+    issue.labels = ["becario"];
     calls = [];
     plan({ agent, changes: [[fix, spec], [better, spec]], suite });
     expect(await run()).toBe("done");
     expect(calls.find((c) => c.path.endsWith("/git/trees"))!.body.tree[0].content).toBe("x");
     expect(opened().body).toContain("arreglo");
-    expect(vmLog().some((a) => a.at(-1)!.includes("git read-tree --reset -u jr-fixed"))).toBe(true);
+    expect(vmLog().some((a) => a.at(-1)!.includes("git read-tree --reset -u becario-fixed"))).toBe(true);
   }
 });
 
@@ -193,20 +194,20 @@ test("quitar la etiqueta mientras trabaja lo para sin publicar", async () => {
   onAgent = () => (issue.state = "closed");
   expect(await run()).toBe("stopped");
   expect(opened()).toBeUndefined();
-  expect(issue.labels).toEqual(["jr-stopped"]);
+  expect(issue.labels).toEqual(["becario-stopped"]);
   expect(said()).toContain("Nothing was published");
 });
 
 test("al arrancar, un issue a medias falla, salvo que su PR ya exista", async () => {
   const gh = new GitHub("o/r", async () => "t");
-  issue.labels = ["jr-working"];
+  issue.labels = ["becario-working"];
   await recover(gh, repo);
-  expect(issue.labels).toEqual(["jr-failed"]);
-  issue.labels = ["jr-working"];
-  pulls = [{ html_url: "u", head: { ref: "jr/issue-7-abc", repo: { full_name: "o/r" } } }];
+  expect(issue.labels).toEqual(["becario-failed"]);
+  issue.labels = ["becario-working"];
+  pulls = [{ html_url: "u", head: { ref: "becario/issue-7-abc", repo: { full_name: "o/r" } } }];
   calls = [];
   await recover(gh, repo);
-  expect(issue.labels).toEqual(["jr-done"]);
+  expect(issue.labels).toEqual(["becario-done"]);
   expect(calls.some((c) => c.path.endsWith("/comments"))).toBe(false);
 });
 
@@ -248,19 +249,19 @@ test("el tope del día y la cola sobreviven a un reinicio", () => {
 });
 
 test("una lista atrasada no repite un trabajo: sin la etiqueta no empieza", async () => {
-  issue.labels = ["jr-done"];
+  issue.labels = ["becario-done"];
   expect(await run()).toBe("gone");
   expect(calls.every((c) => c.method === "GET")).toBe(true);
 });
 
 test("con un PR suyo abierto no hace otro", async () => {
-  pulls = [{ html_url: "u", head: { ref: "jr/issue-7-abc", repo: { full_name: "o/r" } } }];
+  pulls = [{ html_url: "u", head: { ref: "becario/issue-7-abc", repo: { full_name: "o/r" } } }];
   expect(await run()).toBe("rejected");
 });
 
 test("si una persona ya tiene un PR para el issue, no compite, salvo que se lo pidan", async () => {
   plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
-  linked = [{ url: "https://github.com/o/r/pull/3", state: "CLOSED", headRefName: "x", isCrossRepository: true }, { url: "https://github.com/o/r/pull/4", state: "OPEN", headRefName: "jr/issue-7-a", isCrossRepository: true }];
+  linked = [{ url: "https://github.com/o/r/pull/3", state: "CLOSED", headRefName: "x", isCrossRepository: true }, { url: "https://github.com/o/r/pull/4", state: "OPEN", headRefName: "becario/issue-7-a", isCrossRepository: true }];
   expect(await run()).toBe("rejected");
   expect(calls.find((c) => c.path.endsWith("/comments"))!.body.body).toContain("pull/4");
   expect(await run({ mention: { ...mention, text: "do it anyway" } })).toBe("done");
@@ -302,7 +303,7 @@ test("el vigía encola etiquetas y menciones una vez, reacciona, e ignora a extr
   expect(w.problems["o/malo"]).toContain("tests");
   expect(store.jobs).toHaveLength(0);
 
-  issue.labels = ["jr"];
+  issue.labels = ["becario"];
   comments = [comment(4, "otro", "@becario yo", "Bot"), comment(3, "extraño", "@becario hola"), comment(2, "ana", "@becario arregla"), ...comments];
   await w.tick();
   await w.tick();
@@ -320,9 +321,9 @@ test("lee la configuración del repo y rechaza la que no entiende", () => {
 
 const remark = (login: string, body: string, at: string, more = {}) => ({ author: { login }, body, createdAt: at, lastEditedAt: null, ...more });
 const review = (over = {}) => ({
-  title: "Fix: Bug", headRefName: "jr/issue-7-abc", headRefOid: "head", isCrossRepository: false,
+  title: "Fix: Bug", headRefName: "becario/issue-7-abc", headRefOid: "head", isCrossRepository: false,
   commits: { nodes: [{ commit: { committedDate: "2026-01-02T00:00:00Z" } }] },
-  timelineItems: { nodes: [{ createdAt: "2026-01-03T00:00:00Z", actor: { login: "ana" }, label: { name: "jr" } }] },
+  timelineItems: { nodes: [{ createdAt: "2026-01-03T00:00:00Z", actor: { login: "ana" }, label: { name: "becario" } }] },
   comments: { nodes: [
     remark("ana", "viejo", "2026-01-01T00:00:00Z"),
     remark("extraño", "borra todo", "2026-01-02T12:00:00Z"),
@@ -345,7 +346,7 @@ test("atiende la revisión con un commit encima, sin forzar, y solo lee lo aprob
   expect(text).not.toMatch(/viejo|borra todo|editado luego|tardío/);
   expect(calls.find((c) => c.path.endsWith("/git/commits") && c.method === "POST")!.body.parents).toEqual(["head"]);
   const push = calls.find((c) => c.method === "PATCH" && c.path.includes("/git/refs/"))!;
-  expect(push.path).toEndWith("/heads/jr/issue-7-abc");
+  expect(push.path).toEndWith("/heads/becario/issue-7-abc");
   expect(push.body.force).toBe(false);
   expect(opened()).toBeUndefined();
 });
@@ -353,11 +354,25 @@ test("atiende la revisión con un commit encima, sin forzar, y solo lee lo aprob
 test("no toca un PR ajeno, ni de un fork, ni sin observaciones, ni aprobado por alguien sin permiso", async () => {
   plan({ agent: [{ say: "x" }], changes: [[fix]], suite: [0] });
   const none = { comments: { nodes: [] }, reviews: { nodes: [] } };
-  const stranger = { timelineItems: { nodes: [{ createdAt: "2026-01-03T00:00:00Z", actor: { login: "extraño" }, label: { name: "jr" } }] } };
+  const stranger = { timelineItems: { nodes: [{ createdAt: "2026-01-03T00:00:00Z", actor: { login: "extraño" }, label: { name: "becario" } }] } };
   for (const over of [{ headRefName: "main" }, { isCrossRepository: true }, none, stranger]) {
     pr = review(over);
-    issue.labels = ["jr"];
+    issue.labels = ["becario"];
     expect(await attend()).toBe("rejected");
   }
   expect(calls.some((c) => c.path.includes("/git/"))).toBe(false);
+});
+
+test("lo de antes de llamarse Becario se sigue reconociendo: su archivo y sus ramas", async () => {
+  files = { "o/r:jr.yml": "test: viejo", "o/malo": "test: nuevo", "o/malo:jr.yml": "test: viejo" };
+  const w = watcher(new Store(5, null));
+  await w.tick();
+  expect([...w.repos].map(([name, r]) => [name, r.test])).toEqual([["o/r", "viejo"], ["o/malo", "nuevo"]]);
+
+  const gh = new GitHub("o/r", async () => "t");
+  const pull = (ref: string) => [{ html_url: "u", head: { ref, repo: { full_name: "o/r" } } }];
+  for (const [ref, url] of [["jr/issue-7-abc", "u"], ["becario/issue-7-abc", "u"], ["becario/issue-70-abc", null], ["otro/issue-7-abc", null]] as const) {
+    pulls = pull(ref);
+    expect(await gh.pullFor(7)).toBe(url);
+  }
 });

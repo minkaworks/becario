@@ -7,7 +7,7 @@ export const addSandboxes = (more: Record<string, Provider>) => void Object.assi
 
 export function provider(): Provider {
   const found = Object.hasOwn(providers, config.sandbox) ? providers[config.sandbox] : undefined;
-  if (!found) throw new Error(`JR_SANDBOX must be ${Object.keys(providers).join(" or ")}`);
+  if (!found) throw new Error(`BECARIO_SANDBOX must be ${Object.keys(providers).join(" or ")}`);
   return found;
 }
 

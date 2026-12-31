@@ -118,7 +118,7 @@ test("declara el modelo, porque sin internet OpenCode no lo encuentra", () => {
 });
 
 test("cambiar de estado conserva las demás etiquetas", () => {
-  expect(nextLabels(["bug", "jr", "jr-failed"], "jr", "working")).toEqual(["bug", "jr-working"]);
+  expect(nextLabels(["bug", "becario", "becario-failed"], "becario", "working")).toEqual(["bug", "becario-working"]);
 });
 
 test("el comentario muestra el paso en curso y dónde falló", () => {

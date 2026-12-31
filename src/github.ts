@@ -229,7 +229,7 @@ export class GitHub {
   /** El PR abierto que el bot ya hizo para este issue. */
   async pullFor(number: number): Promise<string | null> {
     const list = await this.call("GET", `/repos/${this.repo}/pulls?state=open&per_page=100`);
-    return list.find((p: Json) => p.head.ref.startsWith(`jr/issue-${number}-`) && p.head.repo?.full_name === this.repo)?.html_url ?? null;
+    return list.find((p: Json) => issueOf(p.head.ref) === number && p.head.repo?.full_name === this.repo)?.html_url ?? null;
   }
 
   async comment(number: number, body: string): Promise<number> {
@@ -270,7 +270,9 @@ export class GitHub {
   }
 }
 
-const isOurs = (p: { headRefName: string; isCrossRepository: boolean }) => !p.isCrossRepository && /^jr\/issue-\d+-[a-z0-9]+$/.test(p.headRefName);
+/** El issue de una rama del bot, o null si no es suya. Las `jr/` son de antes de llamarse Becario. */
+const issueOf = (branch: string) => Number(branch.match(/^(?:becario|jr)\/issue-(\d+)-[a-z0-9]+$/)?.[1] ?? NaN) || null;
+const isOurs = (p: { headRefName: string; isCrossRepository: boolean }) => !p.isCrossRepository && issueOf(p.headRefName) !== null;
 
 export function nextLabels(current: string[], label: string, state: string): string[] {
   return [...current.filter((n) => n !== label && !n.startsWith(`${label}-`)), `${label}-${state}`];

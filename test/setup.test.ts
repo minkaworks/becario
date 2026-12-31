@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnv } from "../src/home.ts";
+import { fill, folder, parseEnv } from "../src/home.ts";
 import { manifest, save, self, service } from "../src/setup.ts";
 
 test("la App pide lo mínimo y nace privada", () => {
@@ -12,7 +12,7 @@ test("la App pide lo mínimo y nace privada", () => {
 });
 
 test("guarda la llave solo para su dueño y no pisa las opciones", () => {
-  const dir = join(mkdtempSync(join(tmpdir(), "jr-")), "jr");
+  const dir = join(mkdtempSync(join(tmpdir(), "becario-")), "jr");
   save({ id: 1, slug: "b", pem: "p" }, dir);
   expect(statSync(join(dir, "app.json")).mode & 0o777).toBe(0o600);
   expect(statSync(dir).mode & 0o777).toBe(0o700);
@@ -32,4 +32,19 @@ test("la unidad no lleva llaves", () => {
 test("la unidad arranca este programa, compilado o con Bun", () => {
   expect(self("/$bunfs/root/becario", "/opt/becario")).toBe("/opt/becario");
   expect(self("/src/main.ts", "/bin/bun")).toBe("/bin/bun /src/main.ts");
+});
+
+test("una opción con su nombre de antes vale, y la nueva gana", () => {
+  const env: Record<string, string | undefined> = { BECARIO_A: "entorno" };
+  fill(env, { JR_A: "x", JR_B: "viejo", JR_C: "viejo", BECARIO_C: "nuevo", OTRA: "1" });
+  expect(env).toEqual({ BECARIO_A: "entorno", BECARIO_B: "viejo", BECARIO_C: "nuevo", OTRA: "1" });
+});
+
+test("usa la carpeta de antes solo si no existe la nueva", () => {
+  const root = mkdtempSync(join(tmpdir(), "becario-"));
+  expect(folder(root)).toBe(join(root, "becario"));
+  mkdirSync(join(root, "jr"));
+  expect(folder(root)).toBe(join(root, "jr"));
+  mkdirSync(join(root, "becario"));
+  expect(folder(root)).toBe(join(root, "becario"));
 });

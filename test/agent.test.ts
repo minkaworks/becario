@@ -6,7 +6,7 @@ import { agentScript, BUSY, LIMIT, opencodeConfig, STALLED } from "../src/agent.
 
 /** Corre el guion de verdad, con un OpenCode de mentira. */
 async function watch(body: string, seconds = 20, stall = 20) {
-  const dir = mkdtempSync(join(tmpdir(), "jr-"));
+  const dir = mkdtempSync(join(tmpdir(), "becario-"));
   writeFileSync(join(dir, "oc"), `#!/bin/bash\n${body}`);
   chmodSync(join(dir, "oc"), 0o755);
   const script = agentScript(dir, "./oc 'a b'", seconds, stall).replaceAll("/root/", `${dir}/`);

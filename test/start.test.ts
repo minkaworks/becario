@@ -8,7 +8,7 @@ import { childEnv } from "../src/machine.ts";
 
 /** Un proceso aparte: config.ts lee las opciones una sola vez. */
 function layer(extension: string, env: Record<string, string> = {}, file = "") {
-  const dir = mkdtempSync(join(tmpdir(), "jr-"));
+  const dir = mkdtempSync(join(tmpdir(), "becario-"));
   writeFileSync(join(dir, "env"), file);
   const p = Bun.spawnSync(["bun", "-e", `
     const { start } = await import("${import.meta.dir}/../src/index.ts");
@@ -16,20 +16,21 @@ function layer(extension: string, env: Record<string, string> = {}, file = "") {
     globalThis.fetch = async () => { throw new Error("sin red") };
     await start(${extension}, ["doctor"]);
     const { config } = await import("${import.meta.dir}/../src/config.ts");
-    console.log(JSON.stringify([config.name, config.sandbox]));`], { env: { PATH: process.env.PATH!, HOME: dir, JR_HOME: dir, ...env } });
+    console.log(JSON.stringify([config.name, config.sandbox]));`], { env: { PATH: process.env.PATH!, HOME: dir, BECARIO_HOME: dir, ...env } });
   return { out: p.stdout.toString(), err: p.stderr.toString() };
 }
 const last = (s: string) => JSON.parse(s.trim().split("\n").at(-1)!);
 
 test("una capa encima trae su proveedor y sus opciones, y el entorno manda", () => {
-  const mine = `{ sandboxes: { mine: {} }, defaults: { JR_NAME: "otro", JR_SANDBOX: "mine" } }`;
+  const mine = `{ sandboxes: { mine: {} }, defaults: { BECARIO_NAME: "otro", BECARIO_SANDBOX: "mine" } }`;
   expect(last(layer(mine).out)).toEqual(["otro", "mine"]);
+  expect(last(layer(mine, { BECARIO_NAME: "entorno" }, "BECARIO_SANDBOX=microsandbox\n").out)).toEqual(["entorno", "microsandbox"]);
   expect(last(layer(mine, { JR_NAME: "entorno" }, "JR_SANDBOX=microsandbox\n").out)).toEqual(["entorno", "microsandbox"]);
   expect(last(layer("{}").out)).toEqual(["becario", "microsandbox"]);
 }, 20_000);
 
 test("un proveedor que no existe se dice al arrancar", () => {
-  for (const name of ["nada", "toString"]) expect(layer("{ sandboxes: { mine: {} } }", { JR_SANDBOX: name }).err).toContain("JR_SANDBOX must be microsandbox or mine");
+  for (const name of ["nada", "toString"]) expect(layer("{ sandboxes: { mine: {} } }", { BECARIO_SANDBOX: name }).err).toContain("BECARIO_SANDBOX must be microsandbox or mine");
 }, 20_000);
 
 test("solo reconoce como suyas las VMs con su nombre y un número", () => {

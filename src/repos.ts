@@ -1,11 +1,15 @@
 import { readFileSync } from "node:fs";
 
-export const REPO_FILE = ".github/jr.yml";
+export const REPO_FILE = ".github/becario.yml";
+/** El nombre de antes: se sigue leyendo si no está el nuevo. */
+const OLD_REPO_FILE = ".github/jr.yml";
 export type Repo = { repo: string; setup: string; test: string; testFiles: string; image?: string };
 
 const TESTS = String.raw`(^|/)(tests?|__tests__|specs?)/|[._-](test|spec)s?\.[^/]+$|(^|/)test_[^/]+$`;
 
-/** `.github/jr.yml`, siempre de la rama principal: solo lo cambia quien ya puede escribir en el repo, y corre dentro de la VM. */
+export const readRepoFile = async (gh: { file(path: string): Promise<string | null> }) => (await gh.file(REPO_FILE)) ?? gh.file(OLD_REPO_FILE);
+
+/** `.github/becario.yml`, siempre de la rama principal: solo lo cambia quien ya puede escribir en el repo, y corre dentro de la VM. */
 export function parseRepo(repo: string, yaml: string): Repo {
   const v = Bun.YAML.parse(yaml) as Record<string, unknown> | null;
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("it must have `test:`");
@@ -25,7 +29,7 @@ export function parseRepo(repo: string, yaml: string): Repo {
   return { repo, setup: text("setup", "true"), test, testFiles, ...(image && { image }) };
 }
 
-/** Repos configurados en el servidor, para los que no llevan `.github/jr.yml`. Mandan sobre él. */
+/** Repos configurados en el servidor, para los que no llevan `.github/becario.yml`. Mandan sobre él. */
 export function localRepos(file: string | null): Repo[] {
   return file ? JSON.parse(readFileSync(file, "utf8")) : [];
 }

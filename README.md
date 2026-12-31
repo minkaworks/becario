@@ -9,14 +9,14 @@ You need Linux with KVM or an Apple Silicon Mac, [Bun](https://bun.sh) 1.4.5 or 
 ```sh
 bun install -g git+https://github.com/minkaworks/becario.git
 becario init --name my-bot    # creates your GitHub App; add --org if an organization owns it
-$EDITOR ~/.config/jr/env      # your OpenRouter key; give it a spending limit
+$EDITOR ~/.config/becario/env      # your OpenRouter key; give it a spending limit
 becario doctor                # says what is missing and how to fix it
 becario run
 ```
 
 Each person creates their own GitHub App, so your bot has the name you choose. `becario service` prints a systemd unit, and `becario once` looks for work a single time.
 
-Then add `.github/jr.yml` to the default branch of each repository:
+Then add `.github/becario.yml` to the default branch of each repository:
 
 ```yaml
 setup: npm ci           # optional; runs with internet, before reading the issue
@@ -27,14 +27,14 @@ image: node:24-bookworm # optional; it must have bash, git and curl
 
 ## Use it
 
-Add the `jr` label to an issue, or write `@my-bot fix this`. Only people with write access can start it. It reacts with 👀 in about 10 seconds and keeps one comment up to date with its progress.
+Add the `becario` label to an issue, or write `@my-bot fix this`. Only people with write access can start it. It reacts with 👀 in about 10 seconds and keeps one comment up to date with its progress.
 
-- **Try again:** add `jr` again.
-- **Stop it:** close the issue or remove `jr-working` before it publishes.
-- **Review its pull request:** leave your remarks there and add `jr`. It pushes another commit.
+- **Try again:** add `becario` again.
+- **Stop it:** close the issue or remove `becario-working` before it publishes.
+- **Review its pull request:** leave your remarks there and add `becario`. It pushes another commit.
 - **Someone already has a pull request for the issue:** it does not compete, unless you mention it with the word `anyway`.
 
-The label shows the result: `jr-done`, `jr-no-change`, `jr-failed`, `jr-stopped` or `jr-rejected`.
+The label shows the result: `becario-done`, `becario-no-change`, `becario-failed`, `becario-stopped` or `becario-rejected`.
 
 ## How it works
 
@@ -49,22 +49,24 @@ The label shows the result: `jr-done`, `jr-no-change`, `jr-failed`, `jr-stopped`
 
 ## Options
 
-Set them in `~/.config/jr/env` or in the environment. The environment wins.
+Set them in `~/.config/becario/env` or in the environment. The environment wins.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `JR_OWNERS` | the App's owner | Other accounts where it can work, separated by commas. It ignores the rest |
-| `JR_MODELS` | GLM 5.3, then Nemotron 3 Ultra | Models in order, separated by commas: `openrouter/…:free`. OpenCode's own free models (`opencode/…-free`) work too, but its terms do not allow unattended use |
-| `JR_ALLOW_PAID` | off | `1` allows models that are not free |
-| `JR_MAX_PER_DAY` | 5 | Jobs per day |
-| `JR_AGENT_SECONDS` | 900 | Longest turn of the model |
-| `JR_REPRODUCE` | on | `0` asks for the test and the fix in one turn |
-| `JR_REVIEW` | off | `1` adds another session that tries to break the fix |
-| `JR_POLL_SECONDS` | 10 | How often it checks GitHub. No changes, no quota spent |
-| `JR_LABEL` | `jr` | The label that starts it |
-| `JR_LISTEN` | off | `127.0.0.1:7140` serves `/healthz` and `/status` |
-| `JR_REPOS_FILE` | none | JSON list with the settings of repositories that have no `.github/jr.yml` |
-| `JR_SANDBOX` | `microsandbox` | Where the VMs run. See below |
+| `BECARIO_OWNERS` | the App's owner | Other accounts where it can work, separated by commas. It ignores the rest |
+| `BECARIO_MODELS` | GLM 5.3, then Nemotron 3 Ultra | Models in order, separated by commas: `openrouter/…:free`. OpenCode's own free models (`opencode/…-free`) work too, but its terms do not allow unattended use |
+| `BECARIO_ALLOW_PAID` | off | `1` allows models that are not free |
+| `BECARIO_MAX_PER_DAY` | 5 | Jobs per day |
+| `BECARIO_AGENT_SECONDS` | 900 | Longest turn of the model |
+| `BECARIO_REPRODUCE` | on | `0` asks for the test and the fix in one turn |
+| `BECARIO_REVIEW` | off | `1` adds another session that tries to break the fix |
+| `BECARIO_POLL_SECONDS` | 10 | How often it checks GitHub. No changes, no quota spent |
+| `BECARIO_LABEL` | `becario` | The label that starts it |
+| `BECARIO_LISTEN` | off | `127.0.0.1:7140` serves `/healthz` and `/status` |
+| `BECARIO_REPOS_FILE` | none | JSON list with the settings of repositories that have no `.github/becario.yml` |
+| `BECARIO_SANDBOX` | `microsandbox` | Where the VMs run. See below |
+
+Names from before it was called Becario still work: `JR_…` options, `.github/jr.yml`, `~/.config/jr` and `jr/` branches. The new name wins. For the old label, set `BECARIO_LABEL=jr`.
 
 ## Build on it
 
@@ -75,7 +77,7 @@ import { type Provider, start } from "becario";
 
 const cloud: Provider = { /* create, hasRoom, sweep: see src/machine.ts */ };
 
-await start({ sandboxes: { cloud }, defaults: { JR_SANDBOX: "cloud", JR_NAME: "my-bot" } });
+await start({ sandboxes: { cloud }, defaults: { BECARIO_SANDBOX: "cloud", BECARIO_NAME: "my-bot" } });
 ```
 
 ## Limits
@@ -83,7 +85,7 @@ await start({ sandboxes: { cloud }, defaults: { JR_SANDBOX: "cloud", JR_NAME: "m
 - Public repositories only: the VM clones without a token.
 - One issue at a time, in a VM with 2 GB of memory.
 - The model does not read HTML comments or invisible characters in the issue, because the person who approves it cannot see them. This is a filter, not a guarantee.
-- Code inside the VM can lie about its own tests. The pull request's CI and your review are the final check. That CI must not expose secrets to `jr/*` branches.
+- Code inside the VM can lie about its own tests. The pull request's CI and your review are the final check. That CI must not expose secrets to `becario/*` branches.
 - Not tested yet: `init` from start to finish against GitHub, and microsandbox on Linux.
 - Logs and code comments are in Spanish.
 

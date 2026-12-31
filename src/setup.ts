@@ -55,7 +55,7 @@ export async function init(args: string[]) {
   console.log(`Open http://localhost:${port}`);
   await done.promise;
   await server.stop();
-  console.log(`\nNext:\n1. Add .github/jr.yml to each repository:\n\n   test: npm test\n\n2. Check the setup: doctor\n3. Start it: run (or: service, for a systemd unit)`);
+  console.log(`\nNext:\n1. Add .github/becario.yml to each repository:\n\n   test: npm test\n\n2. Check the setup: doctor\n3. Start it: run (or: service, for a systemd unit)`);
 }
 
 export function save(app: { id: number; slug: string; pem: string }, home = HOME) {
@@ -63,7 +63,7 @@ export function save(app: { id: number; slug: string; pem: string }, home = HOME
   chmodSync(home, 0o700);
   writeFileSync(join(home, "app.json"), JSON.stringify({ id: app.id, slug: app.slug, pem: app.pem }), { mode: 0o600 });
   if (existsSync(join(home, "env"))) return;
-  writeFileSync(join(home, "env"), `# Free model on OpenRouter: create a key at https://openrouter.ai/keys and give it a spending limit.\nOPENROUTER_API_KEY=\nJR_MAX_PER_DAY=5\n`, { mode: 0o600 });
+  writeFileSync(join(home, "env"), `# Free model on OpenRouter: create a key at https://openrouter.ai/keys and give it a spending limit.\nOPENROUTER_API_KEY=\nBECARIO_MAX_PER_DAY=5\n`, { mode: 0o600 });
 }
 
 type Check = { name: string; ok: boolean; fix?: string };
@@ -72,9 +72,9 @@ type Check = { name: string; ok: boolean; fix?: string };
 export async function doctor(): Promise<Check[]> {
   const { config } = await import("./config.ts");
   const { authFrom, GitHub } = await import("./github.ts");
-  const { parseRepo, REPO_FILE } = await import("./repos.ts");
+  const { parseRepo, readRepoFile, REPO_FILE } = await import("./repos.ts");
   const { provider } = await import("./sandbox.ts");
-  provider(); // un JR_SANDBOX que no existe se dice aquí, no al primer issue
+  provider(); // un BECARIO_SANDBOX que no existe se dice aquí, no al primer issue
   const checks: Check[] = [];
   const add = (name: string, ok: boolean, fix?: string) => void checks.push({ name, ok, ...(!ok && { fix }) });
 
@@ -93,7 +93,7 @@ export async function doctor(): Promise<Check[]> {
     const repos = await auth.installed(config.owners);
     add("GitHub App installed in a public repository", repos.length > 0, `https://github.com/apps/${config.name}/installations/new`);
     for (const r of repos) {
-      const yaml = await new GitHub(r, auth.token).file(REPO_FILE);
+      const yaml = await readRepoFile(new GitHub(r, auth.token));
       let problem = yaml === null ? "missing" : "";
       if (yaml !== null) try { parseRepo(r, yaml); } catch (e) { problem = e instanceof Error ? e.message : String(e); }
       add(`${r}: ${REPO_FILE}`, !problem, problem === "missing" ? "add the file with at least `test: <command>`" : problem);
@@ -128,7 +128,7 @@ Wants=network-online.target
 User=${user}
 ExecStart=${bin} run
 Environment=PATH=${path}
-Environment=JR_LISTEN=127.0.0.1:7140
+Environment=BECARIO_LISTEN=127.0.0.1:7140
 Restart=always
 RestartSec=10
 NoNewPrivileges=true

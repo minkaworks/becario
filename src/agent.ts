@@ -72,7 +72,7 @@ ${SUMMARY}`;
 
 /** Lo lee una sesión nueva, que no escribió el arreglo. */
 export function criticPrompt(issue: Issue, test: string): string {
-  return `Someone else wrote an uncommitted fix for the issue below. See it with: git diff --cached jr-base
+  return `Someone else wrote an uncommitted fix for the issue below. See it with: git diff --cached becario-base
 
 Try to break it. List the inputs and states the issue describes, their close variants, and the callers of the changed code. Run the doubtful ones for real with a throwaway script outside the repository. Check that valid behavior from before did not change.
 

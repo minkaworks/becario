@@ -40,6 +40,20 @@ Fill in the keys you have in `~/.config/becario/env`. The bot uses them in this 
 - **Your plan is yours:** use its token only for your own bot. If a team shares the bot, use an API key. The token only goes to Claude Code. Claude paid by API, such as `openrouter/anthropic/claude-opus-5.6`, can run in OpenCode with `BECARIO_ALLOW_PAID=1`.
 - For another order, or only some of them, set `BECARIO_MODELS`. For example: `claude-plan/claude-sonnet-5-6,openrouter/z-ai/glm-5.3:free`.
 
+## How well it works
+
+We gave the same 9 real bugs, from open source projects in Go, Rust, Python, JavaScript and TypeScript, to each engine on 2027-01-01. Each project's own tests for the fix stayed hidden from the model and decided whether it was right.
+
+| Engine | Model | Fixed | Median per bug | Cost of the 9 |
+|---|---|---|---|---|
+| Claude Code | Claude Opus 5.6, `low` effort | 7 of 9 | 2.4 min | Within a Claude plan |
+| OpenCode | Claude Opus 5.6, `low` effort | 7 of 9 | 2.7 min | $2.33 |
+| [fx](https://github.com/vercel-labs/fx) 0.0.21 | Claude Opus 5.6, `low` effort | 6 of 9 | 2.4 min | $6.54 |
+| OpenCode | GLM 5.3, free | 5 of 9 | 13 min | $0 |
+| fx 0.0.21 | GLM 5.3, free | 3 of 9 | 16 min | $0 |
+
+**This is a small sample: 9 bugs and one run per bug.** A difference of one or two bugs can be luck. The costs are estimates from tokens and OpenRouter prices. Becario does not include fx; we added it only for this comparison.
+
 ## Use it
 
 Add the `becario` label to an issue, or write `@my-bot fix this`. Only people with write access can start it. It reacts with 👀 in about 10 seconds and keeps one comment up to date with its progress.

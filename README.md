@@ -118,6 +118,7 @@ await start({ sandboxes: { cloud }, defaults: { BECARIO_SANDBOX: "cloud", BECARI
 
 - Private repositories need a Claude key: private code never goes to free models. Private dependencies that `setup` downloads from other repositories do not work.
 - One issue at a time, in a VM with 2 GB of memory.
+- Not tested yet: a real Claude plan token inside microsandbox, and Claude in microsandbox on a Mac. Claude with an API key was tested in microsandbox on Linux.
 - The model does not read HTML comments or invisible characters in the issue, because the person who approves it cannot see them. This is a filter, not a guarantee.
 - Code inside the VM can lie about its own tests. The pull request's CI and your review are the final check. That CI must not expose secrets to `becario/*` branches.
 - Logs and code comments are in Spanish.

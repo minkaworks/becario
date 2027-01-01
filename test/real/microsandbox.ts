@@ -32,7 +32,7 @@ try {
   check("antes de cerrar hay internet", before.code === 0, before.all);
   await say("echo sigue > /root/marca");
 
-  await vm.close("openrouter.ai", true);
+  await vm.close("openrouter.ai", "OPENROUTER_API_KEY");
   const blocked = await open("https://github.com");
   check("cerrada: no llega a GitHub", blocked.code !== 0 && blocked.code !== 127, blocked.all);
   const model = await open("https://openrouter.ai/api/v1/models");
@@ -44,7 +44,7 @@ try {
 
   // Otra copia, como cuando entra el modelo de respaldo. Este sitio repite lo que recibe: así se ve qué llave salió.
   await say("echo sucio > /root/marca");
-  await vm.close("postman-echo.com", true);
+  await vm.close("postman-echo.com", "OPENROUTER_API_KEY");
   const clean = await say("cat /root/marca");
   check("el modelo de respaldo parte de limpio", clean.stdout.trim() === "sigue", clean.all);
   const echo = await say(`curl -sS -m 20 -H "authorization: Bearer $OPENROUTER_API_KEY" https://postman-echo.com/headers`);

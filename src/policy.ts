@@ -68,6 +68,18 @@ export function onlyFailures(output: string): string {
   return kept || output;
 }
 
+/** La falla puede estar en cualquiera de las dos salidas: quedan los finales de ambas, y lo que una no usa lo aprovecha la otra. */
+export function failureOf(r: { stdout: string; stderr: string }, max: number): string {
+  const [out, err] = [onlyFailures(r.stdout).trim(), onlyFailures(r.stderr).trim()] as const;
+  if (!out || !err) return out || err;
+  const room = max - 3; // el salto entre las dos y un «…» por cada una
+  const end = (text: string, other: string) => {
+    const size = Math.max(Math.floor(room / 2), room - other.length);
+    return text.length > size ? `…${text.slice(-size)}` : text;
+  };
+  return `${end(out, err)}\n${end(err, out)}`;
+}
+
 /** Salida de un programa de la VM para mostrarla: dentro de un bloque de código GitHub no enlaza ni avisa a nadie. */
 export function codeBlock(text: string, max = 1500): string {
   const clean = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[^\P{C}\n\t]/gu, "").replace(/`{3,}|~{3,}/g, "′′′").trim();

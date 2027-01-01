@@ -244,6 +244,41 @@ test("primero reproduce y lo publica, luego arregla, y otra sesión intenta romp
   expect(opened().body).not.toContain("prueba rota");
 });
 
+test("la falla que se publica se ve, la escriba el corredor en stdout o en stderr, y sobrevive al corte", async () => {
+  config.phases = { reproduce: true, review: false };
+  const bun = "error: expect(received).toBe(expected)\n\nExpected: 3\nReceived: 2\n\n(fail) suma [0.10ms]\n\n 0 pass\n 1 fail";
+  const cargo = "running 1 test\ntest suma ... FAILED\n\nassertion `left == right` failed\n  left: 2\n right: 3\n\ntest result: FAILED. 0 passed; 1 failed";
+  const go = "--- FAIL: TestSuma (0.00s)\n    suma_test.go:5: got 2, want 3\nFAIL";
+  const cases: [stdout: string, stderr: string, shown: string[]][] = [
+    ["bun test v1.4.5\naviso del programa\n", bun, ["Expected: 3", "Received: 2", "(fail) suma"]],
+    ["bun test v1.4.5\n" + "aviso del programa\n".repeat(200), bun, ["Expected: 3", "Received: 2", "(fail) suma"]],
+    [cargo, "   Compiling dep v1.0.0\n".repeat(200), ["test suma ... FAILED", "left: 2", "right: 3"]],
+    [go, "go: downloading example.com/dep v1.0.0\n".repeat(200), ["--- FAIL: TestSuma", "got 2, want 3"]],
+  ];
+  const create = fake.create;
+  const missing: string[][] = [];
+  try {
+    for (const [stdout, stderr, shown] of cases) {
+      fake.create = async (name) => {
+        const m = await create(name);
+        return { ...m, exec: async (script, s, env) => {
+          const r = await m.exec(script, s, env);
+          return r.stdout === "prueba rota" ? { ...r, stdout, stderr } : r;
+        } };
+      };
+      issue.labels = ["becario"];
+      calls = [];
+      plan({ agent: [{ say: "prueba" }, { say: "arreglo" }], changes: [[spec], [fix, spec]], suite: [1, 0, 1] });
+      expect(await run()).toBe("done");
+      expect(said()).toContain("I reproduced it");
+      missing.push(shown.filter((t) => !said().includes(t)));
+    }
+  } finally {
+    fake.create = create;
+  }
+  expect(missing).toEqual([[], [], [], []]);
+});
+
 test("un revisor que rompe la suite o se cae no estropea el arreglo que ya pasaba", async () => {
   config.phases = { reproduce: false, review: true };
   for (const [agent, suite] of [[[{ say: "arreglo" }, { say: "roto" }], [0, 1, 1, 1]], [[{ say: "arreglo" }, { fail: 1 }], [0, 1]]] as [Plan["agent"], number[]][]) {

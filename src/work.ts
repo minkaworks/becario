@@ -3,7 +3,7 @@ import { agentScript, BUSY, ciPrompt, criticPrompt, fixPrompt, LIMIT, opencodeCo
 import { config } from "./config.ts";
 import { ASKED, type GitHub, HttpError, type Issue, type Lease } from "./github.ts";
 import { command, install, limitPattern, privateModels, readReply, source, split, stallSeconds } from "./models.ts";
-import { type Change, codeBlock, Failure, onlyFailures, parseChanges, rejection, safeText } from "./policy.ts";
+import { type Change, codeBlock, Failure, failureOf, parseChanges, rejection, safeText } from "./policy.ts";
 import { Progress, RED_STEPS, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
 import type { Repo } from "./repos.ts";
 import type { Job } from "./store.ts";
@@ -16,6 +16,8 @@ const DIR = "/root/work/repo";
 /** El árbol tras el `setup`: lo que cambie una instalación no es obra del modelo. */
 const BASE = "becario-base";
 const FIXED = "becario-fixed";
+/** Cuánto de la falla reproducida se muestra en el issue. */
+const MAX_FAILURE = 1000;
 /** OpenCode trae Bun adentro: el recolector corre también en imágenes sin Node. */
 const NODE = "BUN_BE_BUN=1 opencode";
 /** La suite puede tener varias líneas: corre como un script aparte que corta en el primer error. */
@@ -82,7 +84,7 @@ async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job, beg
   const progress = await Progress.start(gh, number, footer(models[0]), config.phases.review ? STEPS : { ...STEPS, review: undefined });
   let end = "failed";
   try {
-    const r = await solve(repo, number, { issue }, base.sha, (s) => progress.at(s), (output) => progress.found(codeBlock(onlyFailures(output), 1000)), clone);
+    const r = await solve(repo, number, { issue }, base.sha, (s) => progress.at(s), (output) => progress.found(codeBlock(output, MAX_FAILURE)), clone);
     const ask = r.changes.length === 0 && questions(r.summary);
     if (ask) {
       await progress.end(true, `${ASKED}\n\n${safeText(ask)}\n\nAnswer in a comment that mentions @\u200b${config.name}, and I will continue.`);
@@ -315,7 +317,7 @@ async function attempt(vm: Sandbox, repo: Repo, task: Task, model: string, repor
     const test = await vm.exec(`cd ${DIR} && ${suite(repo)}`, 400);
     const isTest = new RegExp(repo.testFiles);
     const found = test.code !== 0 && changes !== null && changes.every((c) => isTest.test(c.path));
-    if (found) await reproduced(test.stdout.trim() || test.stderr);
+    if (found) await reproduced(failureOf(test, MAX_FAILURE));
     ask = fixPrompt(repo.test, found);
     resume = true;
   }

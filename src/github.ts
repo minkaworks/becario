@@ -304,9 +304,14 @@ export class GitHub {
     return (await this.call("GET", `/repos/${this.repo}/commits/${sha}`)).author?.login === `${bot}[bot]`;
   }
 
-  /** Cómo clonar un repo privado, o null si es público. Lo que GitHub no declare público se trata como privado. */
+  /** Lo que GitHub no declare público se trata como privado. */
+  async hidden(): Promise<boolean> {
+    return (await this.call("GET", `/repos/${this.repo}`)).private !== false;
+  }
+
+  /** Cómo clonar un repo privado, o null si es público. */
   async privateClone(): Promise<(() => Promise<Lease>) | null> {
-    if ((await this.call("GET", `/repos/${this.repo}`)).private === false) return null;
+    if (!(await this.hidden())) return null;
     const { reader, repo } = this;
     if (!reader) throw new Error("un repo privado necesita la GitHub App: GITHUB_TOKEN no se puede acotar ni revocar");
     return () => reader(repo);

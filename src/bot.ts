@@ -38,7 +38,8 @@ async function work(): Promise<boolean> {
   try {
     if (store.left() === 0) {
       for (const j of store.jobs.filter((j) => !j.told)) {
-        await client(j.repo).comment(j.number, limitNote());
+        const gh = client(j.repo);
+        await gh.comment(j.number, limitNote(await gh.hidden()));
         store.tell(j);
       }
       return false;

@@ -54,6 +54,9 @@ export async function settleAll() {
 const why = (e: unknown) => (e instanceof Failure ? e.reason : "something went wrong on my side");
 const again = () => `add the \`${config.label}\` label or mention @\u200b${config.name}`;
 
+/** Los modelos que pueden atender un repo, en orden. */
+const usable = (hidden: boolean) => (hidden ? privateModels(config.models) : config.models);
+
 const NO_PRIVATE = "this repository is private, and I only send private code to Claude. Whoever runs me must set `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`";
 
 async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job, began: () => void): Promise<string> {
@@ -61,13 +64,14 @@ async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job, beg
   const { issue, approval, otherPull } = await gh.read(number, config.label, mention, config.name);
   const open = await gh.pullFor(number);
   const clone = await gh.privateClone();
-  const no = rejection(approval) ?? (clone && privateModels(config.models).length === 0 ? NO_PRIVATE : null) ?? (open ? `I already have an open pull request for this: ${open}. Leave your remarks there, or close it first` : null)
+  const models = usable(clone !== null);
+  const no = rejection(approval) ?? (clone && models.length === 0 ? NO_PRIVATE : null) ?? (open ? `I already have an open pull request for this: ${open}. Leave your remarks there, or close it first` : null)
     // Quien ya hizo el trabajo va primero. Quien mantiene el repo puede decidir otra cosa.
     ?? (otherPull && !/\banyway\b/i.test(mention?.text ?? "") ? `someone already has an open pull request for this: ${otherPull}. If you want mine too, mention me with the word "anyway"` : null);
   if (no) {
     // Una mención en un PR o issue ajeno se contesta, pero no se le cambian las etiquetas.
     if (!mention) await gh.setState(number, config.label, "rejected");
-    await gh.comment(number, `I did not start: ${no}. To try again, someone with write access can ${again()}.\n\n${footer()}`);
+    await gh.comment(number, `I did not start: ${no}. To try again, someone with write access can ${again()}.\n\n${footer(models[0])}`);
     console.log(`${repo.repo}#${number} rechazado: ${no}`);
     return "rejected";
   }
@@ -75,7 +79,7 @@ async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job, beg
   await gh.setState(number, config.label, "working", keep);
   began();
   // Un paso apagado no se anuncia: el comentario diría que pasó.
-  const progress = await Progress.start(gh, number, footer(), config.phases.review ? STEPS : { ...STEPS, review: undefined });
+  const progress = await Progress.start(gh, number, footer(models[0]), config.phases.review ? STEPS : { ...STEPS, review: undefined });
   let end = "failed";
   try {
     const r = await solve(repo, number, { issue }, base.sha, (s) => progress.at(s), (output) => progress.found(codeBlock(onlyFailures(output), 1000)), clone);
@@ -117,18 +121,19 @@ async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job, be
   const keep = Boolean(mention);
   const pr = await gh.review(number, config.label, mention);
   const clone = await gh.privateClone();
+  const models = usable(clone !== null);
   const no = !pr.ours ? "this pull request is not mine"
-    : clone && privateModels(config.models).length === 0 ? NO_PRIVATE
+    : clone && models.length === 0 ? NO_PRIVATE
     : rejection(pr.approval) ?? (pr.remarks.length === 0 ? "I found no review remarks from someone with write access since my last commit" : null);
   if (no) {
     // Una mención en un PR o issue ajeno se contesta, pero no se le cambian las etiquetas.
     if (!mention) await gh.setState(number, config.label, "rejected");
-    await gh.comment(number, `I did not start: ${no}. Leave your remarks first, then ${again()}.\n\n${footer()}`);
+    await gh.comment(number, `I did not start: ${no}. Leave your remarks first, then ${again()}.\n\n${footer(models[0])}`);
     return "rejected";
   }
   await gh.setState(number, config.label, "working", keep);
   began();
-  const progress = await Progress.start(gh, number, footer(), REVIEW_STEPS);
+  const progress = await Progress.start(gh, number, footer(models[0]), REVIEW_STEPS);
   let end = "failed";
   try {
     const r = await solve(repo, number, { ask: reviewPrompt(safeText(pr.title, 100), pr.remarks, repo.test) }, pr.sha, (s) => progress.at(s), undefined, clone);
@@ -160,18 +165,19 @@ async function handleRed(gh: GitHub, repo: Repo, number: number, sha: string, be
   const failed = pr?.sha === sha ? await gh.failures(sha) : null;
   if (!pr || !failed || failed === "unreadable" || failed.length === 0) return "gone";
   const clone = await gh.privateClone();
-  if (clone && privateModels(config.models).length === 0) return "gone";
+  const models = usable(clone !== null);
+  if (clone && models.length === 0) return "gone";
   const main = await gh.failures((await gh.base()).sha);
   const broken = new Set(Array.isArray(main) ? main.map((c) => c.name) : []);
   const mine = failed.filter((c) => !broken.has(c.name));
   if (mine.length === 0) {
-    await gh.comment(number, `CI fails here, but the same checks also fail on the main branch, so I did not change anything.\n\n${footer()}`);
+    await gh.comment(number, `CI fails here, but the same checks also fail on the main branch, so I did not change anything.\n\n${footer(models[0])}`);
     return "rejected";
   }
   const logs = await Promise.all(mine.slice(0, 4).map(async (c) => ({ name: safeText(c.name, 80), log: await gh.log(c) })));
   await gh.setState(number, config.label, "working", true);
   began();
-  const progress = await Progress.start(gh, number, footer(), RED_STEPS);
+  const progress = await Progress.start(gh, number, footer(models[0]), RED_STEPS);
   let end = "failed";
   try {
     const r = await solve(repo, number, { ask: ciPrompt(safeText(pr.title, 100), logs, repo.test) }, sha, (s) => progress.at(s), undefined, clone);
@@ -202,10 +208,11 @@ export async function recover(gh: GitHub, repo: Repo, handled: (number: number) 
   for (const { number, pull } of await gh.labeled(label)) {
     handled(number);
     const url = pull ? null : await gh.pullFor(number);
+    const models = usable(await gh.hidden());
     // Empezar quita la de aprobación: si está, es un pedido nuevo.
     await gh.setState(number, config.label, url ? "done" : "failed", true);
     if (url) continue;
-    await gh.comment(number, `I was restarted while working on this, and it may be incomplete. To try again, ${again()}.\n\n${footer()}`);
+    await gh.comment(number, `I was restarted while working on this, and it may be incomplete. To try again, ${again()}.\n\n${footer(models[0])}`);
     console.log(`${repo.repo}#${number} quedó a medias; marcado como fallido`);
   }
 }
@@ -215,7 +222,7 @@ type Solution = { changes: Change[]; summary: string; model: string; proof: "fai
 export type Task = { issue: Issue } | { ask: string };
 
 export async function solve(repo: Repo, number: number, task: Task, sha: string, report: (step: Step) => Promise<void>, reproduced: (output: string) => Promise<void> = async () => {}, clone: (() => Promise<Lease>) | null = null): Promise<Solution> {
-  const models = clone ? privateModels(config.models) : config.models;
+  const models = usable(clone !== null);
   await using vm = await Sandbox.create(`${config.name}-${number}`, repo.image);
   // Con internet, pero sin haber leído el issue y sin ninguna llave.
   await prepare(vm, `set -e
@@ -387,9 +394,10 @@ const PROOF = {
 };
 
 /** Una vez por pedido: ya se le puso 👀 y el silencio parecería una falla. */
-export const limitNote = () => `I reached my limit of ${config.maxPerDay} jobs for today. This one stays in the queue and I will start it after midnight UTC.\n\n${footer()}`;
+export const limitNote = (hidden: boolean) => `I reached my limit of ${config.maxPerDay} jobs for today. This one stays in the queue and I will start it after midnight UTC.\n\n${footer(usable(hidden)[0])}`;
 
-const footer = (model = config.models[0]) => `<sub>${config.name} · ${model} · a person must review this before merging</sub>`;
+/** Sin modelo que pueda atender el repo, no nombra ninguno. */
+const footer = (model?: string) => `<sub>${[config.name, model, "a person must review this before merging"].filter(Boolean).join(" · ")}</sub>`;
 
 type Parts = Partial<Record<"title" | "wrong" | "changes" | "untested", string>>;
 

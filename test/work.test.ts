@@ -161,9 +161,9 @@ test("un modelo sin cupo descansa: el siguiente trabajo va directo al de respald
 });
 
 const chain = ["claude-api/claude-x", "claude-plan/claude-x", "openrouter/z/glm:free"];
-async function withChain(body: () => Promise<void>) {
+async function withChain(body: () => Promise<void>, models = chain) {
   const before = config.models;
-  config.models = chain;
+  config.models = models;
   try {
     await body();
   } finally {
@@ -610,6 +610,36 @@ test("no retoma lo cancelado, lo que empujó otra persona, ni sin permiso o apag
 });
 
 const runRed = (sha = "mio") => runJob(reader(), repo, { repo: "o/r", number: 8, pull: true, ci: sha });
+
+test("en un repo privado, cada comentario nombra el primer modelo que se usará, no el gratis", () => withChain(async () => {
+  const gh = new GitHub("o/r", async () => "t", async () => ({ token: "x", revoke: async () => {} }), async () => "lee-ci");
+  const signers = () => [...new Set(calls.flatMap((c) => (c.path.includes("/comments") && c.body?.body?.match(/<sub>.+? · (.+?) · /)?.[1]) || []))];
+  const ci = { number: 8, pull: true, ci: "mio" };
+  const cases: [string, string, () => void, () => Promise<unknown>][] = [
+    ["issue", "done", () => {}, () => runPrivate(gh)],
+    ["issue rechazado", "rejected", () => (pulls = mine()), () => runPrivate(gh)],
+    ["revisión", "done", () => (pr = review()), () => runPrivate(gh, { number: 8, pull: true })],
+    ["revisión rechazada", "rejected", () => (pr = review({ headRefName: "main" })), () => runPrivate(gh, { number: 8, pull: true })],
+    ["CI", "done", () => ((pulls = mine()), (checks = { mio: [red()] })), () => runPrivate(gh, ci)],
+    ["CI roto en main", "rejected", () => ((pulls = mine()), (checks = { mio: [red()], base: [red()] })), () => runPrivate(gh, ci)],
+    ["reinicio", "failed", () => (issue.labels = ["becario-working"]), async () => (await recover(gh, repo), issue.labels[0].replace("becario-", ""))],
+  ];
+  for (const [secret, model] of [[false, "openrouter/z/glm:free"], [true, "claude-api/claude-x"]] as const) {
+    hidden = secret;
+    const named: Record<string, string[]> = {};
+    for (const [name, end, setup, go] of cases) {
+      calls = [];
+      pulls = [];
+      checks = {};
+      issue.labels = ["becario"];
+      setup();
+      plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+      expect(await go()).toBe(end);
+      named[name] = signers();
+    }
+    expect(named).toEqual(Object.fromEntries(cases.map(([name]) => [name, [model]])));
+  }
+}, ["openrouter/z/glm:free", "claude-api/claude-x"]));
 
 test("arregla el CI con el log delante, y empuja a su rama", async () => {
   pulls = mine();

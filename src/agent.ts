@@ -2,8 +2,8 @@ import type { Issue } from "./github.ts";
 import { source, split } from "./models.ts";
 import type { Remark } from "./policy.ts";
 
-/** Solo los modelos que atiende OpenCode: los de Claude no le tocan. */
-export function opencodeConfig(all: string[]): string {
+/** Solo los modelos que atiende OpenCode: los que van por Claude Code no le tocan. */
+export function opencodeConfig(all: string[], effort = "low"): string {
   const models = all.filter((m) => source(m).engine === "opencode");
   const byProvider = Map.groupBy(models.map(split), ([p]) => p);
   return JSON.stringify({
@@ -16,7 +16,7 @@ export function opencodeConfig(all: string[]): string {
     // Sin internet no baja su catálogo, y rechaza un modelo que no conoce.
     provider: Object.fromEntries([...byProvider].map(([p, ms]) => {
       const names = ms.map(([, m]) => m);
-      return [p, { whitelist: names, models: Object.fromEntries(names.map((m) => [m, {}])) }];
+      return [p, { whitelist: names, models: Object.fromEntries(names.map((m) => [m, p === "openrouter" && m.startsWith("anthropic/") ? { options: { reasoning: { effort } } } : {}])) }];
     })),
     permission: { edit: "allow", bash: "allow", webfetch: "deny", external_directory: "deny" },
   });

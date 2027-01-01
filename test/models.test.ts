@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
-import { checkModel, command, defaultModels, install, readReply, secrets } from "../src/models.ts";
+import { checkEffort, checkModel, command, defaultModels, install, readReply, secrets } from "../src/models.ts";
 
 test("un modelo pagado hay que pedirlo", () => {
   expect(checkModel("openrouter/a/b:free", false)).toBe("openrouter/a/b:free");
@@ -32,6 +32,13 @@ test("el orden sale de las llaves: créditos, plan y gratis", () => {
   expect(defaultModels({ ...a, BECARIO_CLAUDE_MODEL: "claude-sonnet-5-6" })).toEqual(["claude-api/claude-sonnet-5-6"]);
   for (const m of defaultModels({ ...a, ...p, ...o })) expect(checkModel(m, false)).toBe(m);
   expect(secrets(defaultModels({ ...a, ...p, ...o }))).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY"]);
+});
+
+test("Claude piensa poco, salvo que se pida más", () => {
+  expect(command("claude-api/claude-x", false)).toContain("--effort low ");
+  expect(command("claude-plan/claude-x", true, "high")).toContain("--effort high ");
+  expect(checkEffort()).toBe("low");
+  expect(() => checkEffort("mucho; rm")).toThrow("BECARIO_CLAUDE_EFFORT");
 });
 
 test("Claude Code se instala solo si hace falta", () => {

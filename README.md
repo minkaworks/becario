@@ -71,6 +71,7 @@ Set them in `~/.config/becario/env` or in the environment. The environment wins.
 | `BECARIO_OWNERS` | the App's owner | Other accounts where it can work, separated by commas. It ignores the rest |
 | `BECARIO_MODELS` | from your keys | Models in order, separated by commas: `claude-api/…`, `claude-plan/…` or `openrouter/…:free`. OpenCode's own free models (`opencode/…-free`) work too, but its terms do not allow unattended use |
 | `BECARIO_CLAUDE_MODEL` | `claude-opus-5-6` | The Claude model, when `BECARIO_MODELS` is not set |
+| `BECARIO_CLAUDE_EFFORT` | `low` | How much Claude thinks: `low`, `medium`, `high`, `xhigh` or `max`. More effort takes longer and spends more |
 | `BECARIO_ALLOW_PAID` | off | `1` allows OpenRouter and OpenCode models that are not free |
 | `BECARIO_MAX_PER_DAY` | 5 | Jobs per day |
 | `BECARIO_AGENT_SECONDS` | 900 | Longest turn of the model |

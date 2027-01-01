@@ -52,14 +52,21 @@ export const install = (models: string[]) =>
     ? `command -v claude >/dev/null || { curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s -- ${CLAUDE_CODE} >/dev/null 2>&1 && ln -sf /root/.local/bin/claude /usr/local/bin/claude; } || echo "no pude instalar Claude Code" >&2`
     : "true";
 
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+/** Cuánto piensa Claude. Un bug con su prueba rara vez pide más que `low`, y lo demás cuesta tiempo y saldo. */
+export function checkEffort(effort = "low"): string {
+  if (!EFFORTS.includes(effort)) throw new Error(`BECARIO_CLAUDE_EFFORT must be ${EFFORTS.join(", ")}`);
+  return effort;
+}
+
 /** La orden que atiende `$PROMPT`. `resume`: sigue la sesión anterior. */
-export function command(model: string, resume: boolean): string {
+export function command(model: string, resume: boolean, effort = "low"): string {
   const [, name] = split(model);
   const ask = `"$(echo "$PROMPT" | base64 -d)"`;
   if (source(model).engine === "opencode") return `opencode run ${resume ? "--continue " : ""}--format json --print-logs -m ${q(model)} ${ask}`;
   // IS_SANDBOX: sin él no acepta trabajar sin permisos como root. Las herramientas van contadas: la búsqueda web sale por el
   // servidor de Anthropic aunque la VM no tenga internet. De la configuración del repo no se lee nada que ejecute algo.
-  return `env IS_SANDBOX=1 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 claude -p ${resume ? "--continue " : ""}--output-format stream-json --verbose --model ${q(name)} --tools Bash,Read,Edit,Write --dangerously-skip-permissions --setting-sources user --strict-mcp-config -- ${ask}`;
+  return `env IS_SANDBOX=1 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 claude -p ${resume ? "--continue " : ""}--output-format stream-json --verbose --model ${q(name)} --effort ${effort} --tools Bash,Read,Edit,Write --dangerously-skip-permissions --setting-sources user --strict-mcp-config -- ${ask}`;
 }
 
 /** Cómo se ve, mientras corre, que ya no hay cupo. En Claude, también que empezó a cobrar uso extra fuera del plan. */

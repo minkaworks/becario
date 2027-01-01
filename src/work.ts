@@ -252,7 +252,7 @@ async function checked(vm: Sandbox, repo: Repo, model: string, ask: string, resu
 /** Un turno del modelo. Si está saturado, espera y retoma la misma sesión. Devuelve su resumen. */
 async function turn(vm: Sandbox, model: string, ask: string, resume: boolean): Promise<string> {
   for (let waits = 0; ; ) {
-    const script = agentScript(DIR, command(model, resume), config.agentSeconds, limitPattern(model), stallSeconds(model));
+    const script = agentScript(DIR, command(model, resume, config.effort), config.agentSeconds, limitPattern(model), stallSeconds(model));
     const run = await vm.exec(`bash -c ${q(script)}`, config.agentSeconds + 20, { PROMPT: b64(ask) });
     // La conexión con la VM se cortó: el modelo no falló, y puede seguir corriendo allá.
     const dropped = run.code !== 0 && /error (decoding response body|sending request)|connection (reset|closed)|BadRecordMac/i.test(run.stderr);

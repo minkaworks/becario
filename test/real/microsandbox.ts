@@ -1,4 +1,5 @@
 // Prueba con microVMs de verdad, sin modelo ni llaves reales: `make real`. Necesita msb y KVM (o una Mac con Apple Silicon).
+import { command, install, readReply, secrets } from "../../src/models.ts";
 import { microsandbox as provider } from "../../src/microsandbox.ts";
 
 const KEY = "sk-de-mentira-pero-secreta";
@@ -31,6 +32,9 @@ try {
   const before = await open("https://github.com");
   check("antes de cerrar hay internet", before.code === 0, before.all);
   await say("echo sigue > /root/marca");
+  const MODELS = ["claude-api/claude-opus-5-6", "claude-plan/claude-opus-5-6"];
+  const installed = await vm.exec(`${install(MODELS)}\nclaude --version`, 300);
+  check("instala Claude Code", installed.code === 0 && installed.stdout.includes("Claude Code"), `${installed.code} ${installed.stdout} ${installed.stderr}`);
 
   await vm.close("openrouter.ai", "OPENROUTER_API_KEY");
   const blocked = await open("https://github.com");
@@ -49,6 +53,20 @@ try {
   check("el modelo de respaldo parte de limpio", clean.stdout.trim() === "sigue", clean.all);
   const echo = await say(`curl -sS -m 20 -H "authorization: Bearer $OPENROUTER_API_KEY" https://postman-echo.com/headers`);
   check("afuera la llave falsa se cambia por la real", echo.stdout.includes(KEY), echo.all);
+
+  // `claude -p` tal como lo corre el bot. Con una llave inventada, Anthropic la rechaza: eso prueba que el programa acepta la llave
+  // falsa de la VM, confía en el certificado de microsandbox y llega. Con una de verdad en el entorno, tiene que responder.
+  for (const model of MODELS) {
+    const [secret] = secrets([model]) as [string];
+    const real = process.env[secret];
+    process.env[secret] ||= secret === "ANTHROPIC_API_KEY" ? "sk-ant-api03-de-mentira" : "sk-ant-oat01-de-mentira";
+    await vm.close("api.anthropic.com", secret);
+    const r = await vm.exec(`mkdir -p /root/x && cd /root/x && ${command(model, false)}`, 120, { PROMPT: btoa("Create hi.txt with the word hi, then reply DONE") });
+    const reply = readReply(r.stdout);
+    const wrote = await say("cat /root/x/hi.txt");
+    const ok = real ? reply.error === null && wrote.stdout.trim() === "hi" : /401|invalid|authenticat/i.test(reply.error ?? "") && /"api_error_status":401/.test(r.stdout);
+    check(`${model}: ${real ? "trabaja" : "llega a Anthropic, que rechaza la llave inventada"}`, ok, `${r.code} ${reply.error} ${r.stdout.slice(-600)} ${r.stderr.slice(-300)}`);
+  }
 } finally {
   await vm.remove();
 }

@@ -1,4 +1,4 @@
-import { checkModel, defaultModels } from "./models.ts";
+import { checkEffort, checkModel, defaultModels } from "./models.ts";
 
 const env = process.env;
 const num = (name: string, fallback: number) => {
@@ -18,6 +18,7 @@ export const config = {
   reposFile: env.BECARIO_REPOS_FILE ?? null,
   // En orden: si uno falla o se queda sin cupo, sigue el siguiente.
   models: (env.BECARIO_MODELS ? list(env.BECARIO_MODELS) : defaultModels(env)).map((m) => checkModel(m, env.BECARIO_ALLOW_PAID === "1")),
+  effort: checkEffort(env.BECARIO_CLAUDE_EFFORT || undefined),
   /** Primero un test que falle: con GLM subió de 4 a 6 aciertos en 9 bugs reales. El revisor en otra sesión va apagado: con GLM gratis se quedó sin tiempo las dos veces que se midió. */
   phases: { reproduce: env.BECARIO_REPRODUCE !== "0", review: env.BECARIO_REVIEW === "1" },
   maxPerDay: num("BECARIO_MAX_PER_DAY", 5),

@@ -37,7 +37,7 @@ Fill in the keys you have in `~/.config/becario/env`. The bot uses them in this 
 
 - It tries an exhausted key again after an hour, or when the plan says its limit resets.
 - **So that it never charges you:** turn off auto-reload in the Claude Console and buy no extra credits there. On your plan, the bot stops as soon as Claude reports usage beyond it.
-- **Your plan is yours:** use its token only for your own bot. If a team shares the bot, use an API key. Claude never runs inside OpenCode.
+- **Your plan is yours:** use its token only for your own bot. If a team shares the bot, use an API key. The token only goes to Claude Code. Claude paid by API, such as `openrouter/anthropic/claude-opus-5.6`, can run in OpenCode with `BECARIO_ALLOW_PAID=1`.
 - For another order, or only some of them, set `BECARIO_MODELS`. For example: `claude-plan/claude-sonnet-5-6,openrouter/z-ai/glm-5.3:free`.
 
 ## Use it

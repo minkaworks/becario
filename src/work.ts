@@ -231,7 +231,7 @@ export async function solve(repo: Repo, number: number, task: Task, sha: string,
     mkdir -p /root/work /root/.config/opencode
     echo "$CONFIG" | base64 -d > /root/.config/opencode/opencode.json
     echo "$COLLECTOR" | base64 -d > /root/cambios.mjs
-    ${install(models)}`, 420, { CONFIG: b64(opencodeConfig(models)), COLLECTOR: b64(collector) });
+    ${install(models)}`, 420, { CONFIG: b64(opencodeConfig(models, config.effort)), COLLECTOR: b64(collector) });
   await fetchCode(vm, repo, sha, clone);
   await prepare(vm, `set -e
     cd ${DIR}

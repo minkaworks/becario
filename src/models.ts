@@ -19,7 +19,7 @@ export const split = (model: string) => [model.slice(0, model.indexOf("/")), mod
 export const source = (model: string): Source => SOURCES[split(model)[0]]!;
 export const secrets = (models: string[]) => [...new Set(models.flatMap((m) => source(m).secret ?? []))];
 
-/** `<origen>/<modelo>`. Claude va solo por su programa oficial. La llave de OpenRouter puede no tener tope: un modelo pagado exige pedirlo a propósito. */
+/** `<origen>/<modelo>`. El token del plan solo entra en Claude Code, porque `claude-plan` no tiene otro motor; lo que se paga por API puede correr en OpenCode. La llave de OpenRouter puede no tener tope: un modelo pagado exige pedirlo a propósito. */
 export function checkModel(model: string, allowPaid: boolean): string {
   const [from, name] = split(model);
   if (!Object.hasOwn(SOURCES, from) || !/^[\w.:\/-]+$/.test(name)) throw new Error(`${model}: it must be <source>/<model>, and the source ${Object.keys(SOURCES).join(", ")}`);
@@ -28,7 +28,6 @@ export function checkModel(model: string, allowPaid: boolean): string {
     if (!claude) throw new Error(`${model}: ${from} only runs Claude models`);
     return model;
   }
-  if (claude) throw new Error(`${model}: Claude does not run inside OpenCode; use claude-api/… or claude-plan/…`);
   if (!allowPaid && !model.endsWith(FREE[from]!)) throw new Error(`${model} is not free; set BECARIO_ALLOW_PAID=1 if you mean it`);
   return model;
 }

@@ -12,8 +12,13 @@ test("un modelo pagado hay que pedirlo", () => {
   for (const m of ["a/b:free", "sin-origen", "toString/x", "claude-api/claude'; rm -rf /"]) expect(() => checkModel(m, true)).toThrow();
 });
 
-test("Claude nunca entra por OpenCode, ni pidiéndolo", () => {
-  for (const m of ["openrouter/anthropic/claude-opus-5.6", "opencode/claude-opus-5-6", "openrouter/anthropic/x:free"]) expect(() => checkModel(m, true)).toThrow("does not run inside OpenCode");
+test("el plan de Claude solo entra en Claude Code; lo pagado por API puede ir por OpenCode, si se pide", () => {
+  for (const m of ["openrouter/anthropic/claude-opus-5.6", "opencode/claude-opus-5-6"]) {
+    expect(() => checkModel(m, false)).toThrow("is not free");
+    expect(checkModel(m, true)).toBe(m);
+    expect(command(m, false)).toContain("opencode run");
+    expect(secrets([m])).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+  }
   expect(() => checkModel("claude-api/gpt-5", true)).toThrow();
   for (const m of ["claude-api/claude-opus-5-6", "claude-plan/claude-opus-5-6"]) {
     expect(checkModel(m, false)).toBe(m);

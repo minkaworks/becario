@@ -74,9 +74,9 @@ export function authFrom(env = process.env): Auth {
   };
 }
 
-/** Una lectura se repite si GitHub falla; una escritura no, porque puede haber entrado. */
+/** Se repite si GitHub falla lo que da igual hacer dos veces: leer, borrar y poner etiquetas. Crear algo no, porque puede haber entrado. */
 async function request(token: string, method: string, path: string, body?: object): Promise<Json> {
-  for (let left = ["GET", "DELETE"].includes(method) || path === "/graphql" ? 2 : 0; ; left--) {
+  for (let left = ["GET", "DELETE", "PUT"].includes(method) || path === "/graphql" ? 2 : 0; ; left--) {
     try {
       return await requestOnce(token, method, path, body);
     } catch (e) {
@@ -89,7 +89,7 @@ async function request(token: string, method: string, path: string, body?: objec
 let retryMs = 2000;
 export const setRetryMs = (ms: number) => void (retryMs = ms);
 
-class HttpError extends Error {
+export class HttpError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
   }
@@ -231,11 +231,11 @@ export class GitHub {
     };
   }
 
-  /** Deja una sola etiqueta de estado y quita la de aprobación: volver a ponerla es pedir un reintento. */
-  async setState(number: number, label: string, state: string) {
+  /** Deja una sola etiqueta de estado y quita la de aprobación: volver a ponerla es pedir un reintento. `keep`: es de otro pedido, que sigue en la cola. */
+  async setState(number: number, label: string, state: string, keep = false) {
     const path = `/repos/${this.repo}/issues/${number}/labels`;
     const names: string[] = (await this.call("GET", `${path}?per_page=100`)).map((l: Json) => l.name);
-    await this.call("PUT", path, { labels: nextLabels(names, label, state) });
+    await this.call("PUT", path, { labels: nextLabels(names, label, state, keep) });
   }
 
   /** ¿Sigue abierto y con esta etiqueta? */
@@ -341,6 +341,6 @@ export class GitHub {
 const issueOf = (branch: string) => Number(branch.match(/^(?:becario|jr)\/issue-(\d+)-[a-z0-9]+$/)?.[1] ?? NaN) || null;
 const isOurs = (p: { headRefName: string; isCrossRepository: boolean }) => !p.isCrossRepository && issueOf(p.headRefName) !== null;
 
-export function nextLabels(current: string[], label: string, state: string): string[] {
-  return [...current.filter((n) => n !== label && !n.startsWith(`${label}-`)), `${label}-${state}`];
+export function nextLabels(current: string[], label: string, state: string, keep = false): string[] {
+  return [...current.filter((n) => (keep || n !== label) && !n.startsWith(`${label}-`)), `${label}-${state}`];
 }

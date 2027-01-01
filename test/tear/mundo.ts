@@ -187,6 +187,8 @@ export class Mundo {
       this.etiquetas[a.n]!.push("becario");
       this.puestas[a.n]!++;
     } else if (a.op === "quita") {
+      // Quitar la de «working» es la forma de parar lo que empezó, aunque viniera por mención o el proceso esté muerto.
+      if (this.etiquetas[a.n]!.includes("becario-working")) for (const p of this.pedidos) if (p.empezo && !p.contestado && p.n === a.n) p.retirado = true;
       this.etiquetas[a.n] = this.etiquetas[a.n]!.filter((l) => l !== "becario" && l !== "becario-working");
       for (const p of this.pedidos) if (p.clave === `${REPO}#${a.n}`) p.retirado = true;
     } else if (a.op === "menciona") this.comentarios.push({ id: ++this.ids, n: a.n, humano: true, body: "@becario arregla", at: new Date().toISOString() });

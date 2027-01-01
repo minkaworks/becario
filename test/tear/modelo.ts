@@ -57,8 +57,10 @@ const reglas: Record<Regla, (f: Foto, quieto: boolean) => void> = {
     for (const p of f.pedidos) {
       // Con la etiqueta puesta, la próxima ronda que conozca el repo lo encola otra vez.
       const sigue = !p.clave.includes("@") && f.etiquetas[p.n]!.includes("becario");
+      // Cortado, pero a la vista: lo cierra `recover`, y de que lo haga responde la regla «working».
+      const visible = p.empezo && f.etiquetas[p.n]!.includes("becario-working");
       const causa = p.borrado ? "le quitaron la etiqueta al acabar otro" : p.cortado ? "el proceso murió al empezarlo" : p.empezo ? "empezó" : "nunca empezó";
-      assert(p.contestado || p.retirado || sigue || f.cola.includes(p.clave), `no se pierde un pedido: ${causa}`, `${p.clave} tuvo 👀 y desapareció sin respuesta`);
+      assert(p.contestado || p.retirado || sigue || visible || f.cola.includes(p.clave), `no se pierde un pedido: ${causa}`, `${p.clave} tuvo 👀 y desapareció sin respuesta`);
     }
   },
   repetidos(f) {

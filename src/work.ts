@@ -1,7 +1,7 @@
 /// <reference path="./text.d.ts" />
 import { agentScript, BUSY, ciPrompt, criticPrompt, fixPrompt, LIMIT, opencodeConfig, prompt, repairPrompt, reproducePrompt, reviewPrompt, STALLED } from "./agent.ts";
 import { config } from "./config.ts";
-import { ASKED, type GitHub, type Issue, type Lease } from "./github.ts";
+import { ASKED, type GitHub, HttpError, type Issue, type Lease } from "./github.ts";
 import { command, install, limitPattern, privateModels, readReply, source, split, stallSeconds } from "./models.ts";
 import { type Change, codeBlock, Failure, onlyFailures, parseChanges, rejection, safeText } from "./policy.ts";
 import { Progress, RED_STEPS, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
@@ -22,10 +22,33 @@ const NODE = "BUN_BE_BUN=1 opencode";
 const suite = (repo: Repo) => `bash -ec ${q(repo.test)}`;
 
 /** "gone": quitaron la etiqueta antes de empezar, o la lista de GitHub venía atrasada y ya se atendió. */
-export async function run(gh: GitHub, repo: Repo, job: Job): Promise<string> {
-  if (job.ci) return handleRed(gh, repo, job.number, job.ci);
+export async function run(gh: GitHub, repo: Repo, job: Job, began = () => {}): Promise<string> {
+  if (job.ci) return handleRed(gh, repo, job.number, job.ci, began);
   if (!job.mention && !(await gh.wanted(job.number, config.label))) return "gone";
-  return job.pull ? handleReview(gh, repo, job) : handleIssue(gh, repo, job);
+  return job.pull ? handleReview(gh, repo, job, began) : handleIssue(gh, repo, job, began);
+}
+
+/** Estados finales que GitHub no dejó escribir. El trabajo ya está hecho: se insiste con la etiqueta, no con él. */
+const unsettled = new Map<string, () => Promise<void>>();
+const place = (repo: string, number: number) => `${repo}#${number}`;
+export const settling = (j: { repo: string; number: number }) => unsettled.has(place(j.repo, j.number));
+
+async function settle(gh: GitHub, repo: string, number: number, end: string, keep: boolean) {
+  unsettled.set(place(repo, number), () => gh.setState(number, config.label, end, keep));
+  await settleAll();
+}
+
+export async function settleAll() {
+  for (const [key, write] of unsettled) {
+    try {
+      await write();
+      unsettled.delete(key);
+    } catch (e) {
+      // Ya no existe o lo movieron: no hay dónde escribir.
+      if (e instanceof HttpError && [404, 410].includes(e.status)) unsettled.delete(key);
+      console.error(`${key}: no pude poner la etiqueta final:`, e instanceof Error ? e.message : e);
+    }
+  }
 }
 
 const why = (e: unknown) => (e instanceof Failure ? e.reason : "something went wrong on my side");
@@ -33,7 +56,8 @@ const again = () => `add the \`${config.label}\` label or mention @\u200b${confi
 
 const NO_PRIVATE = "this repository is private, and I only send private code to Claude. Whoever runs me must set `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`";
 
-async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Promise<string> {
+async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job, began: () => void): Promise<string> {
+  const keep = Boolean(mention);
   const { issue, approval, otherPull } = await gh.read(number, config.label, mention, config.name);
   const open = await gh.pullFor(number);
   const clone = await gh.privateClone();
@@ -47,12 +71,13 @@ async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Pr
     console.log(`${repo.repo}#${number} rechazado: ${no}`);
     return "rejected";
   }
-  await gh.setState(number, config.label, "working");
+  const base = await gh.base();
+  await gh.setState(number, config.label, "working", keep);
+  began();
   // Un paso apagado no se anuncia: el comentario diría que pasó.
   const progress = await Progress.start(gh, number, footer(), config.phases.review ? STEPS : { ...STEPS, review: undefined });
   let end = "failed";
   try {
-    const base = await gh.base();
     const r = await solve(repo, number, { issue }, base.sha, (s) => progress.at(s), (output) => progress.found(codeBlock(onlyFailures(output), 1000)), clone);
     const ask = r.changes.length === 0 && questions(r.summary);
     if (ask) {
@@ -82,13 +107,14 @@ async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Pr
     // El detalle puede traer salida de la VM: se queda en el log.
     await progress.end(false, `I could not finish: ${why(e)}. Nothing was published. To try again, ${again()}.`);
   } finally {
-    await gh.setState(number, config.label, end);
+    await settle(gh, repo.repo, number, end, keep);
   }
   return end;
 }
 
 /** Atiende en su propio PR lo que pidió la revisión. Se aprueba igual que un issue: con la etiqueta. */
-async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job): Promise<string> {
+async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job, began: () => void): Promise<string> {
+  const keep = Boolean(mention);
   const pr = await gh.review(number, config.label, mention);
   const clone = await gh.privateClone();
   const no = !pr.ours ? "this pull request is not mine"
@@ -100,7 +126,8 @@ async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job): P
     await gh.comment(number, `I did not start: ${no}. Leave your remarks first, then ${again()}.\n\n${footer()}`);
     return "rejected";
   }
-  await gh.setState(number, config.label, "working");
+  await gh.setState(number, config.label, "working", keep);
+  began();
   const progress = await Progress.start(gh, number, footer(), REVIEW_STEPS);
   let end = "failed";
   try {
@@ -121,13 +148,13 @@ async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job): P
     console.error(`${repo.repo}#${number} (revisión) falló:`, e instanceof Error ? e.message : e);
     await progress.end(false, `I could not finish: ${why(e)}. Nothing was published. To try again, ${again()}.`);
   } finally {
-    await gh.setState(number, config.label, end);
+    await settle(gh, repo.repo, number, end, keep);
   }
   return end;
 }
 
 /** Su PR tiene el CI en rojo. Si la rama principal falla igual, no es su culpa y no gasta ni un turno. */
-async function handleRed(gh: GitHub, repo: Repo, number: number, sha: string): Promise<string> {
+async function handleRed(gh: GitHub, repo: Repo, number: number, sha: string, began: () => void): Promise<string> {
   const pr = (await gh.ownPulls()).find((p) => p.number === number);
   const failed = pr?.sha === sha ? await gh.failures(sha) : null;
   if (!pr || !failed || failed === "unreadable" || failed.length === 0) return "gone";
@@ -141,7 +168,8 @@ async function handleRed(gh: GitHub, repo: Repo, number: number, sha: string): P
     return "rejected";
   }
   const logs = await Promise.all(mine.slice(0, 4).map(async (c) => ({ name: safeText(c.name, 80), log: await gh.log(c) })));
-  await gh.setState(number, config.label, "working");
+  await gh.setState(number, config.label, "working", true);
+  began();
   const progress = await Progress.start(gh, number, footer(), RED_STEPS);
   let end = "failed";
   try {
@@ -162,17 +190,19 @@ async function handleRed(gh: GitHub, repo: Repo, number: number, sha: string): P
     console.error(`${repo.repo}#${number} (CI) falló:`, e instanceof Error ? e.message : e);
     await progress.end(false, `CI failed, and I could not fix it: ${why(e)}. To try again, ${again()} with what you want changed.`);
   } finally {
-    await gh.setState(number, config.label, end);
+    await settle(gh, repo.repo, number, end, true);
   }
   return end;
 }
 
 /** Al arrancar: lo que quedó a medias por un reinicio se marca como fallido, no se repite solo. */
-export async function recover(gh: GitHub, repo: Repo) {
+export async function recover(gh: GitHub, repo: Repo, handled: (number: number) => void = () => {}) {
   const label = `${config.label}-working`;
   for (const { number, pull } of await gh.labeled(label)) {
+    handled(number);
     const url = pull ? null : await gh.pullFor(number);
-    await gh.setState(number, config.label, url ? "done" : "failed");
+    // Empezar quita la de aprobación: si está, es un pedido nuevo.
+    await gh.setState(number, config.label, url ? "done" : "failed", true);
     if (url) continue;
     await gh.comment(number, `I was restarted while working on this, and it may be incomplete. To try again, ${again()}.\n\n${footer()}`);
     console.log(`${repo.repo}#${number} quedó a medias; marcado como fallido`);

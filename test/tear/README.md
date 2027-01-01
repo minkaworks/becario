@@ -6,38 +6,17 @@
 - Sin caídas ni muertes: agrega `--weight falla=0 --weight muere=0`.
 - Una regla por archivo, para que el primer fallo no tape a los demás.
 
-## Fallos abiertos
+## Cuándo correrlo
 
-Hoy `test:tear` sale en rojo por estos fallos; en una corrida corta no siempre aparecen todos. Repite cada uno con `bunx` delante. Si cambia el modelo, el código de repetición puede dejar de servir.
+Al tocar la cola: `src/store.ts`, `src/watch.ts`, `src/bot.ts` o las etiquetas de `src/work.ts`. Si falla, repite con el comando que imprime y pregúntate primero si es el bot o el modelo: quitar `becario-working`, por ejemplo, es parar un trabajo y no perderlo.
 
-1. Si GitHub falla al poner la etiqueta final, el trabajo se da por no hecho (`src/work.ts`, el `finally` de `handleIssue`; `handleReview` tiene el mismo y no se probó; `src/bot.ts`, el `catch` de `attempt`). Una mención se trabaja otra vez, el tope se devuelve y se puede pasar, y un issue pedido por etiqueta queda en `becario-working` hasta reiniciar. Basta una escritura caída.
+## Lo que encontró
 
-   ```sh
-   tear test test/tear/repetidos.tear.ts --test repetidos --replay tpbt1_VFBCVAEBnLbVyhA8aBYHAAQKAAAAAgECAAUKAAAECgAAAAIBAgADCgAABAoAAg0ZAAECAAIAAAIDAQECAQIACAoAAAUKAAAAAQACAAAIDQAAAAEAAgAAAAsAAAACAQIAAgsAAAYKAAAAAgECAAUKAIg7N2g
-   tear test test/tear/tope.tear.ts --test tope --replay tpbt1_VFBCVAEB_oNlNMXfHdYJAAAKAAAAAQACAAAECgAAAAEAAgAAAQoAAAACAQIABQoAAAANAAAAAQACAAAADAAAAAEAAgAAAQwAAAACAQIABAwAAAYMAAAAAQACAAALDQACARkAAQIAAgAAAgMBAQEAAgAAAA0AAAACAQIACA0AeKC7dQ
-   tear test test/tear/working.tear.ts --test working --replay tpbt1_VFBCVAEBJh6xTpcavdkIAAIKAAAAAQACAAAECgAAAAEAAgAAAAoAAAACAQIABQoAAAoNAAAAAQACAAALDQACAxkAAQIAAgAAAgMBAQEAAgAACA0AAAABAAIAAAcLAAAAAQACAAAGCwAAAAEAAgCXnz_E
-   ```
+Seis fallos, ya arreglados. Al quitar el arreglo de 1, 2, 4 o 5, vuelve a salir en rojo.
 
-2. Si otro trabajo del mismo issue termina mientras la etiqueta espera en la cola, `setState` borra la etiqueta. El pedido tenía 👀 y se descarta como `gone`, sin aviso. No hace falta que nada falle.
-
-   ```sh
-   tear test test/tear/pedidos.tear.ts --test pedidos --replay tpbt1_VFBCVAEBwG17c4zi5bIHAAAKAAAAAQACAAADCgAAAAEAAgAABAoAAAABAAIAAAUKAAAAAQACAAAKDQAAAAIBAgAHDQAAAg0AAAABAAIAAAQMAAAAAgECAAYMANikBvs
-   ```
-
-3. Si el proceso muere al empezar una mención, antes de poner `becario-working`, la mención ya salió de la cola y `recover` no la ve.
-
-   ```sh
-   tear test test/tear/pedidos.tear.ts --test pedidos --replay tpbt1_VFBCVAEBmrQQNN4yqTEFAAMKAAAAAgECAAQKAAAACgABARkAAQAAAQIBAgAJCgAABQoAAAABAAIAAAQGAAAAAQACAAAACgAAAAIBAgAFCgAy10CT
-   ```
-
-4. Si al reiniciar falla la lectura de `.github/becario.yml`, `work` cree que el repo ya no existe y suelta su cola. Una etiqueta vuelve a entrar; una mención se pierde.
-
-   ```sh
-   tear test test/tear/pedidos.tear.ts --test pedidos --replay tpbt1_VFBCVAEBcciP9fcVrWgFAAAKAAAAAgECAAEKAAAACgABBRkAAQAAAQIBAgAJCgAABAoAAAACAQIAAQoAAAUGAAIEGQABAgACAAACAwEBAgECAAQGAAAFCgAAAAEAAgDYbwMg
-   ```
-
-5. Si GitHub se cae después de poner `becario-working` y antes de abrir la VM, el intento se cobra, aunque `bot.ts` dice que lo que no abrió una VM no cuenta. Es el menos grave.
-
-   ```sh
-   tear test test/tear/tope.tear.ts --test tope --replay tpbt1_VFBCVAEB53UjQUK6FN8FAAUKAAAAAQACAAAICgACDRkAAQIAAgAAAgMBAQIBAgAACgAABAoAAAABAAIAAAQKAAAAAQACAAAFCgAAAAEAAgACIodZ
-   ```
+1. Si GitHub no dejaba poner la etiqueta final, el trabajo se repetía y el tope del día se devolvía.
+2. Un trabajo por mención borraba la etiqueta de otro pedido que esperaba en la cola.
+3. `recover` hacía lo mismo al reiniciar.
+4. Si el proceso moría al empezar una mención, la mención se perdía.
+5. Si al reiniciar no se podía leer `.github/becario.yml`, se soltaba la cola de ese repo.
+6. Si GitHub se caía antes de abrir la VM, el intento se cobraba.

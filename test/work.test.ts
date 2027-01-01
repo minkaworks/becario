@@ -171,6 +171,13 @@ test("sin créditos sigue el plan, sin plan sigue el gratis, y cada uno vuelve a
   expect(keys()).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY"]);
   expect(opened().body).toContain("openrouter/z/glm:free");
 
+  // El siguiente trabajo no pierde tiempo en las dos cuentas agotadas.
+  vm.log = [];
+  issue.labels = ["becario"];
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run()).toBe("done");
+  expect(keys()).toEqual(["OPENROUTER_API_KEY"]);
+
   // A las dos horas se prueban otra vez los créditos; el plan dijo que vuelve en cinco.
   const now = Date.now;
   Date.now = () => now() + 2 * 3600_000;

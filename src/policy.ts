@@ -100,7 +100,8 @@ export function safeText(text: string, max = 2500): string {
     .replace(/[^\P{C}\n\t]/gu, "")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\b(?:https?:\/\/|www\.)\S+/gi, "(link removed)")
-    .replace(/</g, "&lt;")
+    // Con un espacio invisible deja de ser HTML, y se lee igual dentro de `código`, donde `&lt;` saldría tal cual.
+    .replace(/<(?=[a-z/!?])/gi, "<\u200b")
     .replace(/@(?=\w)/g, "@\u200b")
     .replace(/#(?=\d)/g, "#\u200b")
     .slice(0, max)

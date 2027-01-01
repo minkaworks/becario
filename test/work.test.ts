@@ -192,6 +192,19 @@ test("sin créditos sigue el plan, sin plan sigue el gratis, y cada uno vuelve a
   }
 }));
 
+test("el esfuerzo que se configura llega a Claude", () => withChain(async () => {
+  const before = config.effort;
+  config.effort = "high";
+  try {
+    plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+    expect(await run()).toBe("done");
+    expect(vmLog().filter((a) => a.at(-1)!.includes("claude -p")).every((a) => a.at(-1)!.includes("--effort high "))).toBe(true);
+    expect(vmLog().some((a) => a.at(-1)!.includes("claude -p"))).toBe(true);
+  } finally {
+    config.effort = before;
+  }
+}));
+
 test("si Claude no pudo con el bug, no gasta el plan en repetirlo con el mismo modelo", () => withChain(async () => {
   plan({ agent: [{ say: "x" }], changes: [[fix]], suite: [1] });
   expect(await run()).toBe("failed");

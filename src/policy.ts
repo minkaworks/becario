@@ -68,16 +68,32 @@ export function onlyFailures(output: string): string {
   return kept || output;
 }
 
-/** La falla puede estar en cualquiera de las dos salidas: quedan los finales de ambas, y lo que una no usa lo aprovecha la otra. */
+/** Cómo marca una falla cada corredor, de la seña más segura a la que también puede salir en un aviso cualquiera. */
+const MARKS = [/\bpanicked at\b/g, /^[ \t]*--- FAIL\b/gm, /^[ \t]*\(fail\)/gm, /^[ \t]*not ok\b/gm, /\bFAILED\b/g, /^[ \t]*Expected:/gm, /^[ \t]*\w*error:/gim];
+
+const marked = (text: string) => MARKS.filter((m) => text.search(m) >= 0).length;
+
+/** El trozo de `size` caracteres con más señas distintas de falla; sin ninguna, el final. */
+function aroundFailure(text: string, size: number): string {
+  if (text.length <= size) return text;
+  let [start, most] = [text.length - size, 0];
+  for (const { index } of MARKS.flatMap((m) => [...text.matchAll(m)])) {
+    const from = Math.max(0, Math.min(index - Math.floor(size / 3), text.length - size));
+    const count = marked(text.slice(from, from + size));
+    if (count > most) [start, most] = [from, count];
+  }
+  return `${start > 0 ? "…" : ""}${text.slice(start, start + size)}${start + size < text.length ? "…" : ""}`;
+}
+
+/** La falla puede estar en cualquiera de las dos salidas: si solo una la marca, va esa; si no, van ambas, y lo que una no usa lo aprovecha la otra. */
 export function failureOf(r: { stdout: string; stderr: string }, max: number): string {
-  const [out, err] = [onlyFailures(r.stdout).trim(), onlyFailures(r.stderr).trim()] as const;
-  if (!out || !err) return out || err;
-  const room = max - 3; // el salto entre las dos y un «…» por cada una
-  const end = (text: string, other: string) => {
-    const size = Math.max(Math.floor(room / 2), room - other.length);
-    return text.length > size ? `…${text.slice(-size)}` : text;
-  };
-  return `${end(out, err)}\n${end(err, out)}`;
+  const all = [r.stdout, r.stderr].map((s) => onlyFailures(s).trim()).filter(Boolean);
+  const failed = all.filter((s) => marked(s) > 0);
+  const [a = "", b] = failed.length ? failed : all;
+  const room = max - 5; // el salto entre las dos y un «…» por cada corte
+  if (b === undefined) return aroundFailure(a, room);
+  const share = (other: string) => Math.max(Math.floor(room / 2), room - other.length);
+  return `${aroundFailure(a, share(b))}\n${aroundFailure(b, share(a))}`;
 }
 
 /** Salida de un programa de la VM para mostrarla: dentro de un bloque de código GitHub no enlaza ni avisa a nadie. */

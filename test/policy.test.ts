@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { opencodeConfig, prompt } from "../src/agent.ts";
 import { nextLabels } from "../src/github.ts";
-import { codeBlock, onlyFailures, parseChanges, rejection, safeText, visibleText } from "../src/policy.ts";
+import { codeBlock, failureOf, onlyFailures, parseChanges, rejection, safeText, visibleText } from "../src/policy.ts";
 import { Progress, render } from "../src/progress.ts";
 import { pullBody, pullTitle } from "../src/work.ts";
 
@@ -84,6 +84,33 @@ test("de la salida de una suite queda solo lo que falló", () => {
   expect(onlyFailures(rust)).toBe("test b ... FAILED\n\nb panicked: no\ntest result: FAILED. 1 passed");
   expect(onlyFailures("=== RUN   TestA\n--- PASS: TestA (0.00s)\n--- FAIL: TestB (0.00s)\n    b_test.go:3: no\nok  \tx/y\t0.02s")).toBe("--- FAIL: TestB (0.00s)\n    b_test.go:3: no");
   expect(onlyFailures("test a ... ok")).toBe("test a ... ok");
+});
+
+test("la falla se muestra por donde está, no por donde termina la salida", () => {
+  const logs = "o/r#7 -> https://github.com/o/r/pull/8\n".repeat(100);
+  const bun = "error: expect(received).toBe(expected)\n\nExpected: 3\nReceived: 2\n\n(fail) suma [0.10ms]\n";
+  const go = "--- FAIL: TestSuma (0.00s)\n    suma_test.go:5: got 2, want 3\n";
+  const middle = (failure: string) => `${logs}${failure}${logs}`;
+  for (const [stdout, stderr, shown] of [
+    [middle(bun), logs, [bun]],
+    [logs, middle(bun), [bun]],
+    [middle(bun), "", [bun]],
+    [middle(go), middle(bun), [go, bun]],
+    // Un aviso que parece una falla no le gana a la falla.
+    [logs, "error: sin red\n".repeat(200) + middle(bun), [bun]],
+    ["error: sin red\n".repeat(200) + middle(go), logs, [go]],
+  ] as [string, string, string[]][]) {
+    const text = failureOf({ stdout, stderr }, 1000);
+    for (const s of shown) expect(text).toContain(s);
+    expect(text.length).toBeLessThanOrEqual(1000);
+  }
+  for (const mark of ["not ok 3 - suma", "test suma ... FAILED", "thread 'suma' panicked at src/lib.rs:5:9:"]) {
+    expect(failureOf({ stdout: middle(`${mark}\n`), stderr: logs }, 1000)).toContain(mark);
+  }
+  // Sin ninguna seña quedan los finales.
+  const ends = failureOf({ stdout: `${logs}fin uno`, stderr: `${logs}fin dos` }, 1000);
+  expect(ends).toContain("fin uno");
+  expect(ends).toEndWith("fin dos");
 });
 
 test("la salida de la VM no puede salirse de su bloque", () => {

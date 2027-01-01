@@ -108,6 +108,7 @@ async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job): P
       await progress.at("publish");
       await gh.push(pr.branch, pr.sha, r.changes, "Address review remarks");
       end = "done";
+      console.log(`${repo.repo}#${number} revisión atendida`);
       await progress.end(true, `I pushed a commit. The suite passes with it.\n\n${safeText(r.summary)}`);
     }
   } catch (e) {

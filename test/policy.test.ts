@@ -44,7 +44,10 @@ test("rechaza enlaces simbólicos, submódulos y cambios enormes", () => {
 
 test("el texto publicado no menciona, enlaza ni cierra otros issues", () => {
   const t = safeText("cc @ana, fixes #12 ![x](https://evil.test/?a) [ver](http://evil.test) https://evil.test/z <img src=x>\u202e");
-  expect(t).not.toMatch(/@\w|#\d|evil\.test|<|\u202e/);
+  expect(t).not.toMatch(/@\w|#\d|evil\.test|<[a-z\/!?]|\u202e/i);
+  // Sigue sin ser HTML, y el código se lee como es.
+  for (const html of ["<img src=x>", "</details>", "<!-- x", "<?x", "<A>"]) expect(safeText(html)[1]).toBe("\u200b");
+  expect(safeText("`a < b` y `Record<string, x>`")).toBe("`a < b` y `Record<\u200bstring, x>`");
   expect(t).toContain("ver");
 });
 

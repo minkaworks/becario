@@ -12,7 +12,7 @@ export function manifest(name: string, port: number) {
     description: "Fixes approved issues in disposable sandboxes and opens draft pull requests.",
     redirect_url: `http://localhost:${port}/done`,
     public: false,
-    default_permissions: { contents: "write", issues: "write", pull_requests: "write", metadata: "read" },
+    default_permissions: { contents: "write", issues: "write", pull_requests: "write", metadata: "read", checks: "read", actions: "read" },
   };
 }
 

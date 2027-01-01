@@ -13,6 +13,8 @@ export type Lease = { token: string; revoke(): Promise<void> };
 export type Auth = {
   token(repo: string): Promise<string>;
   lease?(repo: string): Promise<Lease>;
+  /** Para leer el CI. Va aparte: si la App no tiene esos permisos, GitHub niega el token entero. */
+  checks?(repo: string): Promise<string>;
   /** Repos donde está instalada, solo en las cuentas permitidas. */
   installed(owners: string[]): Promise<string[]>;
 };
@@ -49,6 +51,7 @@ export function authFrom(env = process.env): Auth {
       const token = await issue(await installation(repo), { repositories: [repo.split("/")[1]], permissions: { contents: "read" } });
       return { token, revoke: () => request(token, "DELETE", "/installation/token") };
     },
+    checks: (repo) => cached(`checks:${repo}`, async () => issue(await installation(repo), { repositories: [repo.split("/")[1]], permissions: { checks: "read", actions: "read" } })),
     token: (repo) => cached(repo, async () => issue(await installation(repo), {
       repositories: [repo.split("/")[1]],
       permissions: { contents: "write", issues: "write", pull_requests: "write" },
@@ -109,16 +112,20 @@ async function send(token: string, method: string, path: string, body?: object, 
 }
 
 export type Review = { title: string; branch: string; sha: string; ours: boolean; approval: Approval; remarks: Remark[] };
-export type Issue = { number: number; title: string; body: string; note?: string };
+export type Issue = { number: number; title: string; body: string; note?: string; /** Lo que el bot preguntó antes. */ asked?: string };
+/** Encabeza las preguntas del bot, y sirve para volver a encontrarlas. */
+export const ASKED = "I need an answer before I can fix this:";
+
+export type Check = { id: number; name: string; actions: boolean };
 
 export class GitHub {
-  constructor(private repo: string, private token: (repo: string) => Promise<string>, private reader?: Auth["lease"]) {}
+  constructor(private repo: string, private token: (repo: string) => Promise<string>, private reader?: Auth["lease"], private checker?: Auth["checks"]) {}
   private etags = new Map<string, { tag: string; data: Json }>();
 
   /** Lectura repetida: si no cambió nada, GitHub responde 304 y no descuenta cupo. */
-  private async poll(path: string): Promise<Json> {
+  private async poll(path: string, token = this.token): Promise<Json> {
     const hit = this.etags.get(path);
-    const res = await send(await this.token(this.repo), "GET", path, undefined, hit && { "if-none-match": hit.tag });
+    const res = await send(await token(this.repo), "GET", path, undefined, hit && { "if-none-match": hit.tag });
     if (res.status === 304) return hit!.data;
     const data = await res.json();
     const tag = res.headers.get("etag");
@@ -162,11 +169,11 @@ export class GitHub {
   }
 
   /** Texto y aprobación salen de una sola consulta, para que nadie los cambie entre una y otra. */
-  async read(number: number, label: string, mention?: Mention): Promise<{ issue: Issue; approval: Approval; otherPull: string | null }> {
+  async read(number: number, label: string, mention?: Mention, bot = ""): Promise<{ issue: Issue; approval: Approval; otherPull: string | null }> {
     const [owner, name] = this.repo.split("/");
     const { data, errors } = await this.call("POST", "/graphql", {
       query: `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){
-        title body lastEditedAt closedByPullRequestsReferences(first:20){nodes{url state headRefName isCrossRepository}} timelineItems(last:100,itemTypes:[LABELED_EVENT,RENAMED_TITLE_EVENT]){nodes{__typename
+        title body lastEditedAt comments(last:30){nodes{author{login} body}} closedByPullRequestsReferences(first:20){nodes{url state headRefName isCrossRepository}} timelineItems(last:100,itemTypes:[LABELED_EVENT,RENAMED_TITLE_EVENT]){nodes{__typename
         ... on LabeledEvent{createdAt actor{login} label{name}} ... on RenamedTitleEvent{createdAt}}}}}}`,
       variables: { owner, name, n: number },
     });
@@ -178,10 +185,12 @@ export class GitHub {
     const by = mention?.by ?? labeled?.actor?.login ?? null;
     const permission = by ? await this.permission(by) : "none";
     const edits = [i.lastEditedAt, renamed?.createdAt].filter(Boolean).sort();
+    // Una respuesta suelta («sí, las dos») no se entiende sin la pregunta que contesta.
+    const asked = mention && i.comments?.nodes.findLast((c: Json) => c.author?.login === bot && c.body.includes(ASKED))?.body.split(ASKED)[1].split("<sub>")[0].trim();
     const other = i.closedByPullRequestsReferences.nodes.find((p: Json) => p.state === "OPEN" && !isOurs(p));
     return {
       otherPull: other?.url ?? null,
-      issue: { number, title: visibleText(i.title), body: visibleText(i.body ?? ""), ...(mention && { note: mention.text }) },
+      issue: { number, title: visibleText(i.title), body: visibleText(i.body ?? ""), ...(mention && { note: mention.text }), ...(asked && { asked }) },
       approval: { labeledBy: by, labeledAt: mention?.at ?? labeled?.createdAt ?? null, permission, lastEditedAt: edits.at(-1) ?? null },
     };
   }
@@ -252,6 +261,47 @@ export class GitHub {
   async base(): Promise<{ branch: string; sha: string }> {
     const { default_branch: branch } = await this.call("GET", `/repos/${this.repo}`);
     return { branch, sha: (await this.call("GET", `/repos/${this.repo}/git/ref/heads/${branch}`)).object.sha };
+  }
+
+  /** Los PR abiertos del bot. */
+  async ownPulls(): Promise<{ number: number; title: string; branch: string; sha: string }[]> {
+    const list = await this.poll(`/repos/${this.repo}/pulls?state=open&per_page=100`);
+    return list.filter((p: Json) => issueOf(p.head.ref) !== null && p.head.repo?.full_name === this.repo)
+      .map((p: Json) => ({ number: p.number, title: p.title, branch: p.head.ref, sha: p.head.sha }));
+  }
+
+  /** Lo que falló en un commit, o null mientras algo siga corriendo. Sin permiso para leer el CI, `unreadable`. */
+  async failures(ref: string): Promise<Check[] | null | "unreadable"> {
+    if (!this.checker) return "unreadable";
+    let list: Json[];
+    try {
+      list = (await this.poll(`/repos/${this.repo}/commits/${ref}/check-runs?filter=latest&per_page=100`, this.checker)).check_runs;
+    } catch (e) {
+      if (e instanceof HttpError && [403, 404, 422].includes(e.status)) return "unreadable";
+      throw e;
+    }
+    if (list.some((c) => c.status !== "completed")) return null;
+    return list.filter((c) => ["failure", "timed_out"].includes(c.conclusion)).map((c) => ({ id: c.id, name: c.name, actions: c.app?.slug === "github-actions" }));
+  }
+
+  /** El final del log de un job de Actions, o null si no se puede leer. */
+  async log(check: Check): Promise<string | null> {
+    if (!check.actions || !this.checker) return null;
+    try {
+      const text = await (await send(await this.checker(this.repo), "GET", `/repos/${this.repo}/actions/jobs/${check.id}/logs`)).text();
+      // Cada línea trae su hora, y después del error viene la limpieza del runner.
+      const lines = text.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z /gm, "").split("\n");
+      const last = lines.findLastIndex((l) => l.startsWith("##[error]"));
+      return lines.slice(0, last < 0 ? undefined : last + 1).join("\n").trim() || null;
+    } catch (e) {
+      console.error(`${this.repo}: no pude leer el log de ${check.name}:`, e instanceof Error ? e.message : e);
+      return null;
+    }
+  }
+
+  /** ¿Este commit lo hizo el bot? Si alguien empujó encima, la rama ya es de esa persona. */
+  async wrote(sha: string, bot: string): Promise<boolean> {
+    return (await this.call("GET", `/repos/${this.repo}/commits/${sha}`)).author?.login === `${bot}[bot]`;
   }
 
   /** Cómo clonar un repo privado, o null si es público. Lo que GitHub no declare público se trata como privado. */

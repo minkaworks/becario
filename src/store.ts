@@ -2,16 +2,16 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 /** `text` es lo que pidió la persona al mencionar al bot; sin mención, el pedido vino por etiqueta. */
 export type Mention = { id: number; by: string; at: string; text: string };
-export type Job = { repo: string; number: number; pull: boolean; mention?: Mention; tries?: number; notBefore?: number; told?: boolean };
+export type Job = { repo: string; number: number; pull: boolean; mention?: Mention; /** El commit del bot que dejó el CI en rojo: nadie lo pidió, lo retoma solo. */ ci?: string; tries?: number; notBefore?: number; told?: boolean };
 
-export const keyOf = (j: Job) => `${j.repo}#${j.number}${j.mention ? `@${j.mention.id}` : ""}`;
+export const keyOf = (j: Job) => `${j.repo}#${j.number}${j.mention ? `@${j.mention.id}` : j.ci ? `!${j.ci}` : ""}`;
 
-type Data = { day: string; used: number; seen: Record<string, number>; jobs: Job[] };
+type Data = { day: string; used: number; seen: Record<string, number>; jobs: Job[]; /** Por PR: el último commit en rojo ya atendido y cuántas veces lo intentó. */ ci: Record<string, { sha: string; tries: number }> };
 
 /** Cola, tope diario y último comentario leído. En disco, para que un reinicio no pierda pedidos ni regale intentos. */
 export class Store {
   private active: string | null = null;
-  private d: Data = { day: "", used: 0, seen: {}, jobs: [] };
+  private d: Data = { day: "", used: 0, seen: {}, jobs: [], ci: {} };
 
   constructor(private max: number, private file: string | null, private now = () => new Date()) {
     if (!file) return;
@@ -54,6 +54,23 @@ export class Store {
 
   has(job: Job): boolean {
     return this.active === keyOf(job) || this.d.jobs.some((j) => keyOf(j) === keyOf(job));
+  }
+
+  /** ¿Hay algo en curso o en cola para este número? */
+  busy(repo: string, number: number): boolean {
+    const re = `${repo}#${number}`;
+    return [this.active, ...this.d.jobs.map(keyOf)].some((k) => k !== null && k.split(/[@!]/)[0] === re);
+  }
+
+  red(repo: string, number: number): { sha: string; tries: number } {
+    return this.d.ci[`${repo}#${number}`] ?? { sha: "", tries: 0 };
+  }
+
+  /** Anota el commit en rojo y, si queda intento, lo encola: todo en una escritura, para no repetirlo tras un reinicio. */
+  addRed(repo: string, number: number, sha: string, again: boolean) {
+    const { tries } = this.red(repo, number);
+    this.d.ci[`${repo}#${number}`] = { sha, tries: again ? tries + 1 : tries };
+    this.add(again ? [{ repo, number, pull: true, ci: sha }] : []);
   }
 
   get jobs(): readonly Job[] {

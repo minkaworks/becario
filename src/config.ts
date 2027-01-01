@@ -21,6 +21,8 @@ export const config = {
   effort: checkEffort(env.BECARIO_CLAUDE_EFFORT || undefined),
   /** Primero un test que falle: con GLM subió de 4 a 6 aciertos en 9 bugs reales. El revisor en otra sesión va apagado: con GLM gratis se quedó sin tiempo las dos veces que se midió. */
   phases: { reproduce: env.BECARIO_REPRODUCE !== "0", review: env.BECARIO_REVIEW === "1" },
+  /** Retomar solo un PR suyo con el CI en rojo. Nadie lo pide cada vez, así que se puede apagar. */
+  fixCi: env.BECARIO_FIX_CI !== "0",
   maxPerDay: num("BECARIO_MAX_PER_DAY", 5),
   agentSeconds: num("BECARIO_AGENT_SECONDS", 900),
   pollSeconds: num("BECARIO_POLL_SECONDS", 10),

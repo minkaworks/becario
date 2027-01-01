@@ -4,6 +4,9 @@ import { canWrite } from "./policy.ts";
 import { parseRepo, readRepoFile, REPO_FILE, type Repo } from "./repos.ts";
 import type { Job, Store } from "./store.ts";
 
+/** Cuántas veces retoma solo un PR suyo con el CI en rojo. */
+export const MAX_RED = 2;
+
 /** Lo que pide una mención, o null si no lo es. Una cita o un bloque de código que nombre al bot no cuentan. */
 export function asked(body: string, name: string): string | null {
   const own = body.replace(/```[\s\S]*?(```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
@@ -58,6 +61,7 @@ export class Watcher {
         const gh = this.client(repo);
         await this.labels(gh, repo);
         await this.mentions(gh, repo);
+        await this.red(gh, repo);
         ok = true;
       } catch (e) {
         console.error(`${repo}:`, e instanceof Error ? e.message : e);
@@ -72,6 +76,20 @@ export class Watcher {
       if (this.store.has(job)) continue;
       this.store.add([job]);
       await gh.eyes(`issues/${i.number}`);
+    }
+  }
+
+  /** Sus propios PR con el CI en rojo. Un commit en rojo se atiende una vez, y uno de otra persona no se toca. */
+  private async red(gh: GitHub, repo: string) {
+    if (!config.fixCi) return;
+    for (const p of await gh.ownPulls()) {
+      const before = this.store.red(repo, p.number);
+      if (before.sha === p.sha || this.store.busy(repo, p.number)) continue;
+      const failed = await gh.failures(p.sha);
+      if (failed === "unreadable") return;
+      if (!failed?.length) continue;
+      const again = before.tries < MAX_RED && (await gh.wrote(p.sha, config.name));
+      this.store.addRed(repo, p.number, p.sha, again);
     }
   }
 

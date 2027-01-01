@@ -47,9 +47,11 @@ Add the `becario` label to an issue, or write `@my-bot fix this`. Only people wi
 - **Try again:** add `becario` again.
 - **Stop it:** close the issue or remove `becario-working` before it publishes.
 - **Review its pull request:** leave your remarks there and add `becario`. It pushes another commit.
+- **It asks when it cannot tell what is right:** it leaves one to three questions. Answer in a comment that mentions it, and it continues.
+- **CI fails on its pull request:** it reads the log and pushes a fix, at most twice. It does nothing if the main branch fails the same check, or if someone else pushed to the branch.
 - **Someone already has a pull request for the issue:** it does not compete, unless you mention it with the word `anyway`.
 
-The label shows the result: `becario-done`, `becario-no-change`, `becario-failed`, `becario-stopped` or `becario-rejected`.
+The label shows the result: `becario-done`, `becario-no-change`, `becario-question`, `becario-failed`, `becario-stopped` or `becario-rejected`.
 
 ## How it works
 
@@ -76,6 +78,7 @@ Set them in `~/.config/becario/env` or in the environment. The environment wins.
 | `BECARIO_MAX_PER_DAY` | 5 | Jobs per day |
 | `BECARIO_AGENT_SECONDS` | 900 | Longest turn of the model |
 | `BECARIO_REPRODUCE` | on | `0` asks for the test and the fix in one turn |
+| `BECARIO_FIX_CI` | on | `0` leaves its pull requests alone when CI fails. Needs read access to Checks and Actions in your GitHub App |
 | `BECARIO_REVIEW` | off | `1` adds another session that tries to break the fix |
 | `BECARIO_POLL_SECONDS` | 10 | How often it checks GitHub. No changes, no quota spent |
 | `BECARIO_LABEL` | `becario` | The label that starts it |

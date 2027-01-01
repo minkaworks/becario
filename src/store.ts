@@ -2,16 +2,16 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 /** `text` es lo que pidió la persona al mencionar al bot; sin mención, el pedido vino por etiqueta. */
 export type Mention = { id: number; by: string; at: string; text: string };
-export type Job = { repo: string; number: number; pull: boolean; mention?: Mention; tries?: number; notBefore?: number; told?: boolean };
+export type Job = { repo: string; number: number; pull: boolean; mention?: Mention; /** El commit del bot que dejó el CI en rojo: nadie lo pidió, lo retoma solo. */ ci?: string; tries?: number; notBefore?: number; told?: boolean; /** El proceso murió al empezarlo: puede que ya lo haya dicho en GitHub. */ cut?: boolean };
 
-export const keyOf = (j: Job) => `${j.repo}#${j.number}${j.mention ? `@${j.mention.id}` : ""}`;
+export const keyOf = (j: Job) => `${j.repo}#${j.number}${j.mention ? `@${j.mention.id}` : j.ci ? `!${j.ci}` : ""}`;
 
-type Data = { day: string; used: number; seen: Record<string, number>; jobs: Job[] };
+type Data = { day: string; used: number; seen: Record<string, number>; /** Salió de la cola y todavía no se ve en GitHub. */ starting?: Job; jobs: Job[]; /** Por PR: el último commit en rojo ya atendido y cuántas veces lo intentó. */ ci: Record<string, { sha: string; tries: number }> };
 
 /** Cola, tope diario y último comentario leído. En disco, para que un reinicio no pierda pedidos ni regale intentos. */
 export class Store {
   private active: string | null = null;
-  private d: Data = { day: "", used: 0, seen: {}, jobs: [] };
+  private d: Data = { day: "", used: 0, seen: {}, jobs: [], ci: {} };
 
   constructor(private max: number, private file: string | null, private now = () => new Date()) {
     if (!file) return;
@@ -20,6 +20,10 @@ export class Store {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`no pude leer ${file}: ${e}`);
     }
+    const { starting } = this.d;
+    if (!starting) return;
+    this.d.starting = undefined;
+    this.add([{ ...starting, cut: true }]);
   }
 
   private save() {
@@ -56,22 +60,51 @@ export class Store {
     return this.active === keyOf(job) || this.d.jobs.some((j) => keyOf(j) === keyOf(job));
   }
 
+  /** ¿Hay algo en curso o en cola para este número? */
+  busy(repo: string, number: number): boolean {
+    const re = `${repo}#${number}`;
+    return [this.active, ...this.d.jobs.map(keyOf)].some((k) => k !== null && k.split(/[@!]/)[0] === re);
+  }
+
+  red(repo: string, number: number): { sha: string; tries: number } {
+    return this.d.ci[`${repo}#${number}`] ?? { sha: "", tries: 0 };
+  }
+
+  /** Anota el commit en rojo y, si queda intento, lo encola: todo en una escritura, para no repetirlo tras un reinicio. */
+  addRed(repo: string, number: number, sha: string, again: boolean) {
+    const { tries } = this.red(repo, number);
+    this.d.ci[`${repo}#${number}`] = { sha, tries: again ? tries + 1 : tries };
+    this.add(again ? [{ repo, number, pull: true, ci: sha }] : []);
+  }
+
   get jobs(): readonly Job[] {
     return this.d.jobs;
   }
 
-  next(): Job | undefined {
-    return this.d.jobs.find((j) => (j.notBefore ?? 0) <= this.now().getTime());
+  next(skip: (j: Job) => boolean = () => false): Job | undefined {
+    return this.d.jobs.find((j) => !skip(j) && (j.notBefore ?? 0) <= this.now().getTime());
   }
 
-  /** Sale de la cola al empezar: si el proceso muere a medias se avisa en el issue, no se repite solo. */
+  /** Sale de la cola al empezar. Si el proceso muere antes de `began`, vuelve a entrar; después ya no se repite solo: se avisa en el issue. */
   start(job: Job) {
     this.active = keyOf(job);
+    this.d.starting = job;
     this.drop(job);
+  }
+
+  began() {
+    this.d.starting = undefined;
+    this.save();
   }
 
   finish() {
     this.active = null;
+    this.began();
+  }
+
+  /** Lo cortado de este número ya se contó como fallido: no se repite. */
+  dropCut(repo: string, number: number) {
+    for (const j of this.d.jobs.filter((j) => j.cut && j.repo === repo && j.number === number)) this.drop(j);
   }
 
   drop(job: Job) {

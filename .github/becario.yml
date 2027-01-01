@@ -1,0 +1,2 @@
+setup: bun install --frozen-lockfile
+test: bun run typecheck && bun run test

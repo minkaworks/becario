@@ -1,10 +1,10 @@
 /// <reference path="./text.d.ts" />
-import { agentScript, BUSY, criticPrompt, fixPrompt, LIMIT, opencodeConfig, prompt, repairPrompt, reproducePrompt, reviewPrompt, STALLED } from "./agent.ts";
+import { agentScript, BUSY, ciPrompt, criticPrompt, fixPrompt, LIMIT, opencodeConfig, prompt, repairPrompt, reproducePrompt, reviewPrompt, STALLED } from "./agent.ts";
 import { config } from "./config.ts";
-import type { GitHub, Issue, Lease } from "./github.ts";
+import { ASKED, type GitHub, HttpError, type Issue, type Lease } from "./github.ts";
 import { command, install, limitPattern, privateModels, readReply, source, split, stallSeconds } from "./models.ts";
-import { type Change, codeBlock, Failure, onlyFailures, parseChanges, rejection, safeText } from "./policy.ts";
-import { Progress, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
+import { type Change, codeBlock, Failure, failureOf, parseChanges, rejection, safeText } from "./policy.ts";
+import { Progress, RED_STEPS, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
 import type { Repo } from "./repos.ts";
 import type { Job } from "./store.ts";
 import { Sandbox } from "./sandbox.ts";
@@ -16,43 +16,81 @@ const DIR = "/root/work/repo";
 /** El árbol tras el `setup`: lo que cambie una instalación no es obra del modelo. */
 const BASE = "becario-base";
 const FIXED = "becario-fixed";
+/** Cuánto de la falla reproducida se muestra en el issue. */
+const MAX_FAILURE = 1000;
 /** OpenCode trae Bun adentro: el recolector corre también en imágenes sin Node. */
 const NODE = "BUN_BE_BUN=1 opencode";
 /** La suite puede tener varias líneas: corre como un script aparte que corta en el primer error. */
 const suite = (repo: Repo) => `bash -ec ${q(repo.test)}`;
 
 /** "gone": quitaron la etiqueta antes de empezar, o la lista de GitHub venía atrasada y ya se atendió. */
-export async function run(gh: GitHub, repo: Repo, job: Job): Promise<string> {
+export async function run(gh: GitHub, repo: Repo, job: Job, began = () => {}): Promise<string> {
+  if (job.ci) return handleRed(gh, repo, job.number, job.ci, began);
   if (!job.mention && !(await gh.wanted(job.number, config.label))) return "gone";
-  return job.pull ? handleReview(gh, repo, job) : handleIssue(gh, repo, job);
+  return job.pull ? handleReview(gh, repo, job, began) : handleIssue(gh, repo, job, began);
+}
+
+/** Estados finales que GitHub no dejó escribir. El trabajo ya está hecho: se insiste con la etiqueta, no con él. */
+const unsettled = new Map<string, () => Promise<void>>();
+const place = (repo: string, number: number) => `${repo}#${number}`;
+export const settling = (j: { repo: string; number: number }) => unsettled.has(place(j.repo, j.number));
+
+async function settle(gh: GitHub, repo: string, number: number, end: string, keep: boolean) {
+  unsettled.set(place(repo, number), () => gh.setState(number, config.label, end, keep));
+  await settleAll();
+}
+
+export async function settleAll() {
+  for (const [key, write] of unsettled) {
+    try {
+      await write();
+      unsettled.delete(key);
+    } catch (e) {
+      // Ya no existe o lo movieron: no hay dónde escribir.
+      if (e instanceof HttpError && [404, 410].includes(e.status)) unsettled.delete(key);
+      console.error(`${key}: no pude poner la etiqueta final:`, e instanceof Error ? e.message : e);
+    }
+  }
 }
 
 const why = (e: unknown) => (e instanceof Failure ? e.reason : "something went wrong on my side");
 const again = () => `add the \`${config.label}\` label or mention @\u200b${config.name}`;
 
+/** Los modelos que pueden atender un repo, en orden. */
+const usable = (hidden: boolean) => (hidden ? privateModels(config.models) : config.models);
+
 const NO_PRIVATE = "this repository is private, and I only send private code to Claude. Whoever runs me must set `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`";
 
-async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Promise<string> {
-  const { issue, approval, otherPull } = await gh.read(number, config.label, mention);
+async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job, began: () => void): Promise<string> {
+  const keep = Boolean(mention);
+  const { issue, approval, otherPull } = await gh.read(number, config.label, mention, config.name);
   const open = await gh.pullFor(number);
   const clone = await gh.privateClone();
-  const no = rejection(approval) ?? (clone && privateModels(config.models).length === 0 ? NO_PRIVATE : null) ?? (open ? `I already have an open pull request for this: ${open}. Leave your remarks there, or close it first` : null)
+  const models = usable(clone !== null);
+  const no = rejection(approval) ?? (clone && models.length === 0 ? NO_PRIVATE : null) ?? (open ? `I already have an open pull request for this: ${open}. Leave your remarks there, or close it first` : null)
     // Quien ya hizo el trabajo va primero. Quien mantiene el repo puede decidir otra cosa.
     ?? (otherPull && !/\banyway\b/i.test(mention?.text ?? "") ? `someone already has an open pull request for this: ${otherPull}. If you want mine too, mention me with the word "anyway"` : null);
   if (no) {
     // Una mención en un PR o issue ajeno se contesta, pero no se le cambian las etiquetas.
     if (!mention) await gh.setState(number, config.label, "rejected");
-    await gh.comment(number, `I did not start: ${no}. To try again, someone with write access can ${again()}.\n\n${footer()}`);
+    await gh.comment(number, `I did not start: ${no}. To try again, someone with write access can ${again()}.\n\n${footer(models[0])}`);
     console.log(`${repo.repo}#${number} rechazado: ${no}`);
     return "rejected";
   }
-  await gh.setState(number, config.label, "working");
+  const base = await gh.base();
+  await gh.setState(number, config.label, "working", keep);
+  began();
   // Un paso apagado no se anuncia: el comentario diría que pasó.
-  const progress = await Progress.start(gh, number, footer(), config.phases.review ? STEPS : { ...STEPS, review: undefined });
+  const progress = await Progress.start(gh, number, footer(models[0]), config.phases.review ? STEPS : { ...STEPS, review: undefined });
   let end = "failed";
   try {
-    const base = await gh.base();
-    const r = await solve(repo, number, { issue }, base.sha, (s) => progress.at(s), (output) => progress.found(codeBlock(onlyFailures(output), 1000)), clone);
+    const r = await solve(repo, number, { issue }, base.sha, (s) => progress.at(s), (output) => progress.found(codeBlock(output, MAX_FAILURE)), clone);
+    const ask = r.changes.length === 0 && questions(r.summary);
+    if (ask) {
+      await progress.end(true, `${ASKED}\n\n${safeText(ask)}\n\nAnswer in a comment that mentions @\u200b${config.name}, and I will continue.`);
+      end = "question";
+      return end;
+    }
     if (r.changes.length === 0) {
       await progress.end(true, `I looked into this and did not change anything.\n\n${safeText(r.summary)}`);
       end = "no-change";
@@ -75,26 +113,29 @@ async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Pr
     // El detalle puede traer salida de la VM: se queda en el log.
     await progress.end(false, `I could not finish: ${why(e)}. Nothing was published. To try again, ${again()}.`);
   } finally {
-    await gh.setState(number, config.label, end);
+    await settle(gh, repo.repo, number, end, keep);
   }
   return end;
 }
 
 /** Atiende en su propio PR lo que pidió la revisión. Se aprueba igual que un issue: con la etiqueta. */
-async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job): Promise<string> {
+async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job, began: () => void): Promise<string> {
+  const keep = Boolean(mention);
   const pr = await gh.review(number, config.label, mention);
   const clone = await gh.privateClone();
+  const models = usable(clone !== null);
   const no = !pr.ours ? "this pull request is not mine"
-    : clone && privateModels(config.models).length === 0 ? NO_PRIVATE
+    : clone && models.length === 0 ? NO_PRIVATE
     : rejection(pr.approval) ?? (pr.remarks.length === 0 ? "I found no review remarks from someone with write access since my last commit" : null);
   if (no) {
     // Una mención en un PR o issue ajeno se contesta, pero no se le cambian las etiquetas.
     if (!mention) await gh.setState(number, config.label, "rejected");
-    await gh.comment(number, `I did not start: ${no}. Leave your remarks first, then ${again()}.\n\n${footer()}`);
+    await gh.comment(number, `I did not start: ${no}. Leave your remarks first, then ${again()}.\n\n${footer(models[0])}`);
     return "rejected";
   }
-  await gh.setState(number, config.label, "working");
-  const progress = await Progress.start(gh, number, footer(), REVIEW_STEPS);
+  await gh.setState(number, config.label, "working", keep);
+  began();
+  const progress = await Progress.start(gh, number, footer(models[0]), REVIEW_STEPS);
   let end = "failed";
   try {
     const r = await solve(repo, number, { ask: reviewPrompt(safeText(pr.title, 100), pr.remarks, repo.test) }, pr.sha, (s) => progress.at(s), undefined, clone);
@@ -108,25 +149,72 @@ async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job): P
       await progress.at("publish");
       await gh.push(pr.branch, pr.sha, r.changes, "Address review remarks");
       end = "done";
+      console.log(`${repo.repo}#${number} revisión atendida`);
       await progress.end(true, `I pushed a commit. The suite passes with it.\n\n${safeText(r.summary)}`);
     }
   } catch (e) {
     console.error(`${repo.repo}#${number} (revisión) falló:`, e instanceof Error ? e.message : e);
     await progress.end(false, `I could not finish: ${why(e)}. Nothing was published. To try again, ${again()}.`);
   } finally {
-    await gh.setState(number, config.label, end);
+    await settle(gh, repo.repo, number, end, keep);
+  }
+  return end;
+}
+
+/** Su PR tiene el CI en rojo. Si la rama principal falla igual, no es su culpa y no gasta ni un turno. */
+async function handleRed(gh: GitHub, repo: Repo, number: number, sha: string, began: () => void): Promise<string> {
+  const pr = (await gh.ownPulls()).find((p) => p.number === number);
+  const failed = pr?.sha === sha ? await gh.failures(sha) : null;
+  if (!pr || !failed || failed === "unreadable" || failed.length === 0) return "gone";
+  const clone = await gh.privateClone();
+  const models = usable(clone !== null);
+  if (clone && models.length === 0) return "gone";
+  const main = await gh.failures((await gh.base()).sha);
+  const broken = new Set(Array.isArray(main) ? main.map((c) => c.name) : []);
+  const mine = failed.filter((c) => !broken.has(c.name));
+  if (mine.length === 0) {
+    await gh.comment(number, `CI fails here, but the same checks also fail on the main branch, so I did not change anything.\n\n${footer(models[0])}`);
+    return "rejected";
+  }
+  const logs = await Promise.all(mine.slice(0, 4).map(async (c) => ({ name: safeText(c.name, 80), log: await gh.log(c) })));
+  await gh.setState(number, config.label, "working", true);
+  began();
+  const progress = await Progress.start(gh, number, footer(models[0]), RED_STEPS);
+  let end = "failed";
+  try {
+    const r = await solve(repo, number, { ask: ciPrompt(safeText(pr.title, 100), logs, repo.test) }, sha, (s) => progress.at(s), undefined, clone);
+    if (r.changes.length === 0) {
+      end = "no-change";
+      await progress.end(true, `CI failed, and I did not change anything.\n\n${safeText(r.summary)}`);
+    } else if (!(await gh.wanted(number, `${config.label}-working`))) {
+      end = "stopped";
+      await progress.end(false, "I stopped because the pull request was closed or its label was removed. Nothing was published.");
+    } else {
+      await progress.at("publish");
+      await gh.push(pr.branch, sha, r.changes, "Fix CI");
+      end = "done";
+      await progress.end(true, `CI failed, and I pushed a commit to fix it.\n\n${safeText(r.summary)}`);
+    }
+  } catch (e) {
+    console.error(`${repo.repo}#${number} (CI) falló:`, e instanceof Error ? e.message : e);
+    await progress.end(false, `CI failed, and I could not fix it: ${why(e)}. To try again, ${again()} with what you want changed.`);
+  } finally {
+    await settle(gh, repo.repo, number, end, true);
   }
   return end;
 }
 
 /** Al arrancar: lo que quedó a medias por un reinicio se marca como fallido, no se repite solo. */
-export async function recover(gh: GitHub, repo: Repo) {
+export async function recover(gh: GitHub, repo: Repo, handled: (number: number) => void = () => {}) {
   const label = `${config.label}-working`;
   for (const { number, pull } of await gh.labeled(label)) {
+    handled(number);
     const url = pull ? null : await gh.pullFor(number);
-    await gh.setState(number, config.label, url ? "done" : "failed");
+    const models = usable(await gh.hidden());
+    // Empezar quita la de aprobación: si está, es un pedido nuevo.
+    await gh.setState(number, config.label, url ? "done" : "failed", true);
     if (url) continue;
-    await gh.comment(number, `I was restarted while working on this, and it may be incomplete. To try again, ${again()}.\n\n${footer()}`);
+    await gh.comment(number, `I was restarted while working on this, and it may be incomplete. To try again, ${again()}.\n\n${footer(models[0])}`);
     console.log(`${repo.repo}#${number} quedó a medias; marcado como fallido`);
   }
 }
@@ -136,14 +224,14 @@ type Solution = { changes: Change[]; summary: string; model: string; proof: "fai
 export type Task = { issue: Issue } | { ask: string };
 
 export async function solve(repo: Repo, number: number, task: Task, sha: string, report: (step: Step) => Promise<void>, reproduced: (output: string) => Promise<void> = async () => {}, clone: (() => Promise<Lease>) | null = null): Promise<Solution> {
-  const models = clone ? privateModels(config.models) : config.models;
+  const models = usable(clone !== null);
   await using vm = await Sandbox.create(`${config.name}-${number}`, repo.image);
   // Con internet, pero sin haber leído el issue y sin ninguna llave.
   await prepare(vm, `set -e
     mkdir -p /root/work /root/.config/opencode
     echo "$CONFIG" | base64 -d > /root/.config/opencode/opencode.json
     echo "$COLLECTOR" | base64 -d > /root/cambios.mjs
-    ${install(models)}`, 420, { CONFIG: b64(opencodeConfig(models)), COLLECTOR: b64(collector) });
+    ${install(models)}`, 420, { CONFIG: b64(opencodeConfig(models, config.effort)), COLLECTOR: b64(collector) });
   await fetchCode(vm, repo, sha, clone);
   await prepare(vm, `set -e
     cd ${DIR}
@@ -229,7 +317,7 @@ async function attempt(vm: Sandbox, repo: Repo, task: Task, model: string, repor
     const test = await vm.exec(`cd ${DIR} && ${suite(repo)}`, 400);
     const isTest = new RegExp(repo.testFiles);
     const found = test.code !== 0 && changes !== null && changes.every((c) => isTest.test(c.path));
-    if (found) await reproduced(test.stdout.trim() || test.stderr);
+    if (found) await reproduced(failureOf(test, MAX_FAILURE));
     ask = fixPrompt(repo.test, found);
     resume = true;
   }
@@ -308,9 +396,10 @@ const PROOF = {
 };
 
 /** Una vez por pedido: ya se le puso 👀 y el silencio parecería una falla. */
-export const limitNote = () => `I reached my limit of ${config.maxPerDay} jobs for today. This one stays in the queue and I will start it after midnight UTC.\n\n${footer()}`;
+export const limitNote = (hidden: boolean) => `I reached my limit of ${config.maxPerDay} jobs for today. This one stays in the queue and I will start it after midnight UTC.\n\n${footer(usable(hidden)[0])}`;
 
-const footer = (model = config.models[0]) => `<sub>${config.name} · ${model} · a person must review this before merging</sub>`;
+/** Sin modelo que pueda atender el repo, no nombra ninguno. */
+const footer = (model?: string) => `<sub>${[config.name, model, "a person must review this before merging"].filter(Boolean).join(" · ")}</sub>`;
 
 type Parts = Partial<Record<"title" | "wrong" | "changes" | "untested", string>>;
 
@@ -325,6 +414,9 @@ export function parts(summary: string): Parts {
   });
   return out;
 }
+
+/** Las preguntas con que terminó el modelo, o null si no preguntó nada. */
+export const questions = (summary: string) => summary.match(/^[#*\s]*QUESTIONS[*\s]*:[*]*\s*([\s\S]+)$/m)?.[1]!.trim() || null;
 
 export function pullTitle(issue: string, summary: string): string {
   const title = parts(summary).title?.split("\n")[0]!.replace(/\.$/, "");

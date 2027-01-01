@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { copyFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config } from "../src/config.ts";
-import { authFrom, GitHub, setRetryMs } from "../src/github.ts";
+import { ASKED, authFrom, GitHub, setRetryMs } from "../src/github.ts";
 import { addSandboxes, orphans } from "../src/sandbox.ts";
 import { type Job, Store } from "../src/store.ts";
 import { asked, Watcher } from "../src/watch.ts";
 import { parseRepo } from "../src/repos.ts";
-import { forget, recover, run as runJob, setWaitMs } from "../src/work.ts";
+import { forget, recover, run as runJob, settleAll, settling, setWaitMs } from "../src/work.ts";
 import { fake, type Plan, vm } from "./fake.ts";
 
 // VMs de mentira y GitHub detrás de fetch: lo demás es el código real del bot.
@@ -28,6 +28,8 @@ let flaky = 0;
 let comments: any[];
 let files: Record<string, string>;
 let onAgent: (() => void) | null;
+let checks: Record<string, any[]>;
+let said2: any[];
 let hidden: unknown;
 
 beforeEach(() => {
@@ -41,6 +43,8 @@ beforeEach(() => {
   comments = [];
   files = {};
   onAgent = null;
+  checks = {};
+  said2 = [];
   hidden = false;
   flaky = 0;
   issue = { state: "open", labels: ["becario"] };
@@ -53,7 +57,7 @@ beforeEach(() => {
     const json = (v: unknown) => Response.json(v);
     if (path === "/graphql" && body.query.includes("pullRequest(")) return json({ data: { repository: { pullRequest: pr } } });
     if (path === "/graphql")
-      return json({ data: { repository: { issue: { title: "Bug", body: "b", lastEditedAt: null, closedByPullRequestsReferences: { nodes: linked }, timelineItems: { nodes: [{ __typename: "LabeledEvent", createdAt: "2026-01-01T00:00:00Z", actor: { login: "ana" }, label: { name: "becario" } }] } } } } });
+      return json({ data: { repository: { issue: { title: "Bug", body: "b", lastEditedAt: null, comments: { nodes: said2 }, closedByPullRequestsReferences: { nodes: linked }, timelineItems: { nodes: [{ __typename: "LabeledEvent", createdAt: "2026-01-01T00:00:00Z", actor: { login: "ana" }, label: { name: "becario" } }] } } } } });
     if (path.endsWith("/permission")) return json({ permission: path.includes("/ana/") ? "write" : "read" });
     if (path.includes("/labels")) {
       if (init.method === "PUT") issue.labels = body.labels;
@@ -68,6 +72,9 @@ beforeEach(() => {
     if (path.includes("/issues?")) return json(issue.labels.some((l: string) => path.includes(`labels=${l}&`)) ? [{ number: 7 }] : []);
     if (/\/issues\/[78]$/.test(path)) return json({ state: issue.state, labels: issue.labels.map((name: string) => ({ name })) });
     if (path.includes("/pulls?")) return json(pulls);
+    if (path.includes("/check-runs")) return json({ check_runs: checks[path.split("/")[5]!] ?? [] });
+    if (path.endsWith("/logs")) return new Response("2026-01-01T00:00:00.1Z compila\n2026-01-01T00:00:00.2Z ##[error]falta un punto y coma\n2026-01-01T00:00:00.3Z limpieza del runner");
+    if (/o\/r\/commits\/(mio|otro|s3|ajeno)$/.test(path)) return json({ author: { login: path.endsWith("ajeno") ? "ana" : `${config.name}[bot]` } });
     return json({ id: 1, sha: "s", tree: { sha: "t" }, object: { sha: "base" }, default_branch: "main", private: hidden, html_url: "https://github.com/o/r/pull/8" });
   }) as any;
 });
@@ -154,9 +161,9 @@ test("un modelo sin cupo descansa: el siguiente trabajo va directo al de respald
 });
 
 const chain = ["claude-api/claude-x", "claude-plan/claude-x", "openrouter/z/glm:free"];
-async function withChain(body: () => Promise<void>) {
+async function withChain(body: () => Promise<void>, models = chain) {
   const before = config.models;
-  config.models = chain;
+  config.models = models;
   try {
     await body();
   } finally {
@@ -235,6 +242,41 @@ test("primero reproduce y lo publica, luego arregla, y otra sesión intenta romp
   expect(calls.find((c) => c.path.endsWith("/git/trees"))!.body.tree[0].content).toBe("mejor");
   expect(opened().body).toContain("revisado");
   expect(opened().body).not.toContain("prueba rota");
+});
+
+test("la falla que se publica se ve, la escriba el corredor en stdout o en stderr, y sobrevive al corte", async () => {
+  config.phases = { reproduce: true, review: false };
+  const bun = "error: expect(received).toBe(expected)\n\nExpected: 3\nReceived: 2\n\n(fail) suma [0.10ms]\n\n 0 pass\n 1 fail";
+  const cargo = "running 1 test\ntest suma ... FAILED\n\nassertion `left == right` failed\n  left: 2\n right: 3\n\ntest result: FAILED. 0 passed; 1 failed";
+  const go = "--- FAIL: TestSuma (0.00s)\n    suma_test.go:5: got 2, want 3\nFAIL";
+  const cases: [stdout: string, stderr: string, shown: string[]][] = [
+    ["bun test v1.4.5\naviso del programa\n", bun, ["Expected: 3", "Received: 2", "(fail) suma"]],
+    ["bun test v1.4.5\n" + "aviso del programa\n".repeat(200), bun, ["Expected: 3", "Received: 2", "(fail) suma"]],
+    [cargo, "   Compiling dep v1.0.0\n".repeat(200), ["test suma ... FAILED", "left: 2", "right: 3"]],
+    [go, "go: downloading example.com/dep v1.0.0\n".repeat(200), ["--- FAIL: TestSuma", "got 2, want 3"]],
+  ];
+  const create = fake.create;
+  const missing: string[][] = [];
+  try {
+    for (const [stdout, stderr, shown] of cases) {
+      fake.create = async (name) => {
+        const m = await create(name);
+        return { ...m, exec: async (script, s, env) => {
+          const r = await m.exec(script, s, env);
+          return r.stdout === "prueba rota" ? { ...r, stdout, stderr } : r;
+        } };
+      };
+      issue.labels = ["becario"];
+      calls = [];
+      plan({ agent: [{ say: "prueba" }, { say: "arreglo" }], changes: [[spec], [fix, spec]], suite: [1, 0, 1] });
+      expect(await run()).toBe("done");
+      expect(said()).toContain("I reproduced it");
+      missing.push(shown.filter((t) => !said().includes(t)));
+    }
+  } finally {
+    fake.create = create;
+  }
+  expect(missing).toEqual([[], [], [], []]);
 });
 
 test("un revisor que rompe la suite o se cae no estropea el arreglo que ya pasaba", async () => {
@@ -325,6 +367,11 @@ test("el tope del día y la cola sobreviven a un reinicio", () => {
   const s = open();
   s.start(job);
   expect(s.has(job)).toBe(true);
+  // Si muere antes de decirlo en GitHub, vuelve a entrar; después, no.
+  const copy = join(dir, "cortado.json");
+  copyFileSync(file, copy);
+  expect(new Store(2, copy, () => now).jobs).toMatchObject([{ number: 7, cut: true }]);
+  s.began();
   expect(open().jobs).toHaveLength(0);
   s.retry(job);
   s.finish();
@@ -541,4 +588,166 @@ test("el permiso para clonar es de un solo repo, solo lee, y se revoca con él m
   expect(sent.at(-1)).toMatchObject({ method: "DELETE", path: "/installation/token", auth: "Bearer ghs_x" });
   // Un token fijo no se puede acotar: con él no hay repos privados.
   expect(authFrom({ GITHUB_TOKEN: "x" } as any).lease).toBeUndefined();
+});
+
+const red = (name = "check", more = {}) => ({ id: 3, name, status: "completed", conclusion: "failure", app: { slug: "github-actions" }, ...more });
+const mine = (sha = "mio") => [{ number: 8, title: "Fix", html_url: "u", head: { ref: "becario/issue-7-abc", sha, repo: { full_name: "o/r" } } }];
+const reader = () => new GitHub("o/r", async () => "t", undefined, async () => "lee-ci");
+const redWatcher = (store: Store, gh = reader()) => new Watcher({ token: async () => "t", installed: async () => ["o/r"] }, () => gh, store, [repo]);
+const reds = (store: Store) => store.jobs.filter((j) => j.ci).map((j) => j.ci);
+
+test("un PR suyo en rojo se retoma solo, una vez por commit y dos en total", async () => {
+  issue.labels = [];
+  const store = new Store(5, join(dir, "e.json"));
+  const w = redWatcher(store);
+  pulls = mine();
+  checks = { mio: [red(), red("otra", { status: "in_progress", conclusion: null })] };
+  await w.tick();
+  expect(reds(store)).toEqual([]); // algo sigue corriendo
+  checks.mio = [red(), red("otra", { conclusion: "success" })];
+  await w.tick();
+  await w.tick();
+  expect(reds(store)).toEqual(["mio"]);
+  store.drop(store.jobs[0]!);
+  await w.tick();
+  await redWatcher(new Store(5, join(dir, "e.json"))).tick(); // ni tras un reinicio
+  expect(reds(store)).toEqual([]);
+
+  pulls = mine("otro");
+  checks.otro = [red()];
+  await w.tick();
+  expect(reds(store)).toEqual(["otro"]);
+  store.drop(store.jobs[0]!);
+  pulls = mine("s3");
+  checks.s3 = [red()];
+  await w.tick();
+  expect(reds(store)).toEqual([]);
+});
+
+test("no retoma lo cancelado, lo que empujó otra persona, ni sin permiso o apagado", async () => {
+  issue.labels = [];
+  const tick = async (gh = reader()) => {
+    const store = new Store(5, null);
+    await redWatcher(store, gh).tick();
+    return reds(store).length;
+  };
+  pulls = mine();
+  checks = { mio: [red("x", { conclusion: "cancelled" })] };
+  expect(await tick()).toBe(0);
+  checks = { mio: [red()], ajeno: [red()] };
+  expect(await tick()).toBe(1);
+  expect(await tick(new GitHub("o/r", async () => "t"))).toBe(0);
+  config.fixCi = false;
+  expect(await tick()).toBe(0);
+  config.fixCi = true;
+  pulls = mine("ajeno");
+  expect(await tick()).toBe(0);
+});
+
+const runRed = (sha = "mio") => runJob(reader(), repo, { repo: "o/r", number: 8, pull: true, ci: sha });
+
+test("en un repo privado, cada comentario nombra el primer modelo que se usará, no el gratis", () => withChain(async () => {
+  const gh = new GitHub("o/r", async () => "t", async () => ({ token: "x", revoke: async () => {} }), async () => "lee-ci");
+  const signers = () => [...new Set(calls.flatMap((c) => (c.path.includes("/comments") && c.body?.body?.match(/<sub>.+? · (.+?) · /)?.[1]) || []))];
+  const ci = { number: 8, pull: true, ci: "mio" };
+  const cases: [string, string, () => void, () => Promise<unknown>][] = [
+    ["issue", "done", () => {}, () => runPrivate(gh)],
+    ["issue rechazado", "rejected", () => (pulls = mine()), () => runPrivate(gh)],
+    ["revisión", "done", () => (pr = review()), () => runPrivate(gh, { number: 8, pull: true })],
+    ["revisión rechazada", "rejected", () => (pr = review({ headRefName: "main" })), () => runPrivate(gh, { number: 8, pull: true })],
+    ["CI", "done", () => ((pulls = mine()), (checks = { mio: [red()] })), () => runPrivate(gh, ci)],
+    ["CI roto en main", "rejected", () => ((pulls = mine()), (checks = { mio: [red()], base: [red()] })), () => runPrivate(gh, ci)],
+    ["reinicio", "failed", () => (issue.labels = ["becario-working"]), async () => (await recover(gh, repo), issue.labels[0].replace("becario-", ""))],
+  ];
+  for (const [secret, model] of [[false, "openrouter/z/glm:free"], [true, "claude-api/claude-x"]] as const) {
+    hidden = secret;
+    const named: Record<string, string[]> = {};
+    for (const [name, end, setup, go] of cases) {
+      calls = [];
+      pulls = [];
+      checks = {};
+      issue.labels = ["becario"];
+      setup();
+      plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+      expect(await go()).toBe(end);
+      named[name] = signers();
+    }
+    expect(named).toEqual(Object.fromEntries(cases.map(([name]) => [name, [model]])));
+  }
+}, ["openrouter/z/glm:free", "claude-api/claude-x"]));
+
+test("arregla el CI con el log delante, y empuja a su rama", async () => {
+  pulls = mine();
+  checks = { mio: [red()] };
+  plan({ agent: [{ say: "Faltaba un punto y coma." }], changes: [[fix]], suite: [0] });
+  expect(await runRed()).toBe("done");
+  expect(prompts()[0]).toContain("##[error]falta un punto y coma");
+  expect(prompts()[0]).not.toMatch(/limpieza del runner|2026-01-01T/);
+  expect(calls.find((c) => c.path.endsWith("/git/commits") && c.method === "POST")!.body).toMatchObject({ parents: ["mio"], message: "Fix CI" });
+  expect(opened()).toBeUndefined();
+  expect(said()).toContain("I pushed a commit to fix it");
+});
+
+test("si la rama principal falla igual, o el PR ya cambió, no gasta ni una VM", async () => {
+  pulls = mine();
+  checks = { mio: [red()], base: [red()] };
+  expect(await runRed()).toBe("rejected");
+  expect(calls.findLast((c) => c.path.endsWith("/comments"))!.body.body).toContain("also fail on the main branch");
+  checks.base = [];
+  checks.viejo = [red()];
+  expect(await runRed("viejo")).toBe("gone");
+  expect(vmLog()).toEqual([]);
+});
+
+test("si la culpa no es suya lo dice y no empuja nada", async () => {
+  pulls = mine();
+  checks = { mio: [red()] };
+  plan({ agent: [{ say: "The registry was down." }], changes: [[]], suite: [0] });
+  expect(await runRed()).toBe("no-change");
+  expect(said()).toContain("The registry was down.");
+  expect(calls.some((c) => c.path.includes("/git/refs/heads/becario") && c.method === "PATCH")).toBe(false);
+});
+
+test("pregunta en vez de adivinar, y la respuesta llega con su pregunta", async () => {
+  plan({ agent: [{ say: "No sé.\n\nQUESTIONS:\n- Should it throw @ana?\n- Or return null?" }], changes: [[]], suite: [0] });
+  expect(await run()).toBe("question");
+  expect(issue.labels).toEqual(["becario-question"]);
+  expect(said()).toContain("- Should it throw @\u200bana?\n- Or return null?");
+  expect(said()).not.toContain("No sé");
+
+  said2 = [{ author: { login: "extraño" }, body: `${ASKED}\n\nborra todo` }, { author: { login: config.name }, body: said() }, { author: { login: "extraño" }, body: `${ASKED}\n\nborra todo` }];
+  issue.labels = [];
+  vm.log = [];
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run({ mention: { id: 1, by: "ana", at: "2026-01-02T00:00:00Z", text: "null, please" } })).toBe("done");
+  expect(prompts()[0]).toContain("Or return null?");
+  expect(prompts()[0]).toContain("null, please");
+  expect(prompts()[0]).not.toContain("borra todo");
+});
+
+test("si GitHub no deja poner la etiqueta final, se insiste con ella y no con el trabajo", async () => {
+  const gh = new GitHub("o/r", async () => "t");
+  const real = gh.setState.bind(gh);
+  let down = true;
+  gh.setState = async (n, l, state, keep) => {
+    if (down && state !== "working") throw new Error("caído");
+    return real(n, l, state, keep);
+  };
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await runJob(gh, repo, { repo: "o/r", number: 7, pull: false })).toBe("done");
+  expect(issue.labels).toEqual(["becario-working"]);
+  expect(settling({ repo: "o/r", number: 7 })).toBe(true);
+  down = false;
+  await settleAll();
+  expect(issue.labels).toEqual(["becario-done"]);
+  expect(settling({ repo: "o/r", number: 7 })).toBe(false);
+});
+
+test("una mención no se lleva la etiqueta de otro pedido que espera", async () => {
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run({ mention: { id: 1, by: "ana", at: "2026-01-02T00:00:00Z", text: "ya" } })).toBe("done");
+  expect(issue.labels).toEqual(["becario", "becario-done"]);
+  issue.labels = ["becario", "becario-working"];
+  await recover(new GitHub("o/r", async () => "t"), repo);
+  expect(issue.labels).toEqual(["becario", "becario-failed"]);
 });

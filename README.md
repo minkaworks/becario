@@ -37,8 +37,22 @@ Fill in the keys you have in `~/.config/becario/env`. The bot uses them in this 
 
 - It tries an exhausted key again after an hour, or when the plan says its limit resets.
 - **So that it never charges you:** turn off auto-reload in the Claude Console and buy no extra credits there. On your plan, the bot stops as soon as Claude reports usage beyond it.
-- **Your plan is yours:** use its token only for your own bot. If a team shares the bot, use an API key. Claude never runs inside OpenCode.
+- **Your plan is yours:** use its token only for your own bot. If a team shares the bot, use an API key. The token only goes to Claude Code. Claude paid by API, such as `openrouter/anthropic/claude-opus-5.6`, can run in OpenCode with `BECARIO_ALLOW_PAID=1`.
 - For another order, or only some of them, set `BECARIO_MODELS`. For example: `claude-plan/claude-sonnet-5-6,openrouter/z-ai/glm-5.3:free`.
+
+## How well it works
+
+We gave the same 9 real bugs, from open source projects in Go, Rust, Python, JavaScript and TypeScript, to each engine on 2027-01-01. Each project's own tests for the fix stayed hidden from the model and decided whether it was right.
+
+| Engine | Model | Fixed | Median per bug | Cost of the 9 |
+|---|---|---|---|---|
+| Claude Code | Claude Opus 5.6, `low` effort | 7 of 9 | 2.4 min | Within a Claude plan |
+| OpenCode | Claude Opus 5.6, `low` effort | 7 of 9 | 2.7 min | $2.33 |
+| [fx](https://github.com/vercel-labs/fx) 0.0.21 | Claude Opus 5.6, `low` effort | 6 of 9 | 2.4 min | $6.54 |
+| OpenCode | GLM 5.3, free | 5 of 9 | 13 min | $0 |
+| fx 0.0.21 | GLM 5.3, free | 3 of 9 | 16 min | $0 |
+
+**This is a small sample: 9 bugs and one run per bug.** A difference of one or two bugs can be luck. The costs are estimates from tokens and OpenRouter prices. Becario does not include fx; we added it only for this comparison.
 
 ## Use it
 
@@ -47,9 +61,11 @@ Add the `becario` label to an issue, or write `@my-bot fix this`. Only people wi
 - **Try again:** add `becario` again.
 - **Stop it:** close the issue or remove `becario-working` before it publishes.
 - **Review its pull request:** leave your remarks there and add `becario`. It pushes another commit.
+- **It asks when it cannot tell what is right:** it leaves one to three questions. Answer in a comment that mentions it, and it continues.
+- **CI fails on its pull request:** it reads the log and pushes a fix, at most twice. It does nothing if the main branch fails the same check, or if someone else pushed to the branch.
 - **Someone already has a pull request for the issue:** it does not compete, unless you mention it with the word `anyway`.
 
-The label shows the result: `becario-done`, `becario-no-change`, `becario-failed`, `becario-stopped` or `becario-rejected`.
+The label shows the result: `becario-done`, `becario-no-change`, `becario-question`, `becario-failed`, `becario-stopped` or `becario-rejected`.
 
 ## How it works
 
@@ -76,6 +92,7 @@ Set them in `~/.config/becario/env` or in the environment. The environment wins.
 | `BECARIO_MAX_PER_DAY` | 5 | Jobs per day |
 | `BECARIO_AGENT_SECONDS` | 900 | Longest turn of the model |
 | `BECARIO_REPRODUCE` | on | `0` asks for the test and the fix in one turn |
+| `BECARIO_FIX_CI` | on | `0` leaves its pull requests alone when CI fails. Needs read access to Checks and Actions in your GitHub App |
 | `BECARIO_REVIEW` | off | `1` adds another session that tries to break the fix |
 | `BECARIO_POLL_SECONDS` | 10 | How often it checks GitHub. No changes, no quota spent |
 | `BECARIO_LABEL` | `becario` | The label that starts it |

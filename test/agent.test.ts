@@ -59,3 +59,8 @@ test.concurrent("Claude: corta al acabarse el plan o si empieza a cobrar uso ext
   expect([out.code, extra.code, fine.code]).toEqual([LIMIT, LIMIT, 0]);
   for (const r of [out, extra]) expect(r.ms).toBeLessThan(12_000);
 }, 15_000);
+
+test("el esfuerzo llega también a Claude por OpenRouter, y no toca a los demás", () => {
+  const c = JSON.parse(opencodeConfig(["openrouter/anthropic/claude-x", "openrouter/z/glm:free"], "high"));
+  expect(c.provider.openrouter.models).toEqual({ "anthropic/claude-x": { options: { reasoning: { effort: "high" } } }, "z/glm:free": {} });
+});

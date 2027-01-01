@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { checkModel, command, defaultModels, install, readReply, secrets } from "../src/models.ts";
 
@@ -34,6 +37,10 @@ test("el orden sale de las llaves: créditos, plan y gratis", () => {
 test("Claude Code se instala solo si hace falta", () => {
   expect(install(["openrouter/a:free"])).toBe("true");
   expect(install(["openrouter/a:free", "claude-plan/claude-x"])).toContain("claude.ai/install.sh");
+  // Sin internet no se instala, y aun así la preparación sigue: queda GLM.
+  const bin = mkdtempSync(join(tmpdir(), "becario-"));
+  const r = Bun.spawnSync(["/bin/bash", "-c", `set -e\n${install(["claude-plan/claude-x"])}\necho sigue`], { env: { PATH: bin } });
+  expect([r.exitCode, r.stdout.toString()]).toEqual([0, "sigue\n"]);
 });
 
 test("lee el resumen final de OpenCode entre avisos sueltos", () => {

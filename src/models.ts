@@ -46,10 +46,10 @@ export function defaultModels(env: Env): string[] {
 
 /** Fija: una versión nueva puede cambiar el formato de salida. */
 const CLAUDE_CODE = "2.1.358";
-/** Con internet y sin llaves, antes de leer el issue. Una imagen que ya lo trae se queda con el suyo. */
+/** Con internet y sin llaves, antes de leer el issue. Una imagen que ya lo trae se queda con el suyo. Si no se deja instalar, sigue: los demás modelos no lo necesitan. */
 export const install = (models: string[]) =>
   models.some((m) => source(m).engine === "claude")
-    ? `command -v claude >/dev/null || { curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s -- ${CLAUDE_CODE} >/dev/null 2>&1 && ln -sf /root/.local/bin/claude /usr/local/bin/claude; }`
+    ? `command -v claude >/dev/null || { curl -fsSL --retry 3 https://claude.ai/install.sh | bash -s -- ${CLAUDE_CODE} >/dev/null 2>&1 && ln -sf /root/.local/bin/claude /usr/local/bin/claude; } || echo "no pude instalar Claude Code" >&2`
     : "true";
 
 /** La orden que atiende `$PROMPT`. `resume`: sigue la sesión anterior. */

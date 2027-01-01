@@ -1,8 +1,8 @@
 /// <reference path="./text.d.ts" />
 import { agentScript, BUSY, criticPrompt, fixPrompt, LIMIT, opencodeConfig, prompt, repairPrompt, reproducePrompt, reviewPrompt, STALLED } from "./agent.ts";
 import { config } from "./config.ts";
-import type { GitHub, Issue } from "./github.ts";
-import { command, install, limitPattern, readReply, source, split, stallSeconds } from "./models.ts";
+import type { GitHub, Issue, Lease } from "./github.ts";
+import { command, install, limitPattern, privateModels, readReply, source, split, stallSeconds } from "./models.ts";
 import { type Change, codeBlock, Failure, onlyFailures, parseChanges, rejection, safeText } from "./policy.ts";
 import { Progress, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
 import type { Repo } from "./repos.ts";
@@ -30,10 +30,13 @@ export async function run(gh: GitHub, repo: Repo, job: Job): Promise<string> {
 const why = (e: unknown) => (e instanceof Failure ? e.reason : "something went wrong on my side");
 const again = () => `add the \`${config.label}\` label or mention @\u200b${config.name}`;
 
+const NO_PRIVATE = "this repository is private, and I only send private code to Claude. Whoever runs me must set `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`";
+
 async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Promise<string> {
   const { issue, approval, otherPull } = await gh.read(number, config.label, mention);
   const open = await gh.pullFor(number);
-  const no = rejection(approval) ?? (open ? `I already have an open pull request for this: ${open}. Leave your remarks there, or close it first` : null)
+  const clone = await gh.privateClone();
+  const no = rejection(approval) ?? (clone && privateModels(config.models).length === 0 ? NO_PRIVATE : null) ?? (open ? `I already have an open pull request for this: ${open}. Leave your remarks there, or close it first` : null)
     // Quien ya hizo el trabajo va primero. Quien mantiene el repo puede decidir otra cosa.
     ?? (otherPull && !/\banyway\b/i.test(mention?.text ?? "") ? `someone already has an open pull request for this: ${otherPull}. If you want mine too, mention me with the word "anyway"` : null);
   if (no) {
@@ -49,7 +52,7 @@ async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Pr
   let end = "failed";
   try {
     const base = await gh.base();
-    const r = await solve(repo, number, { issue }, base.sha, (s) => progress.at(s), (output) => progress.found(codeBlock(onlyFailures(output), 1000)));
+    const r = await solve(repo, number, { issue }, base.sha, (s) => progress.at(s), (output) => progress.found(codeBlock(onlyFailures(output), 1000)), clone);
     if (r.changes.length === 0) {
       await progress.end(true, `I looked into this and did not change anything.\n\n${safeText(r.summary)}`);
       end = "no-change";
@@ -80,7 +83,9 @@ async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Pr
 /** Atiende en su propio PR lo que pidió la revisión. Se aprueba igual que un issue: con la etiqueta. */
 async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job): Promise<string> {
   const pr = await gh.review(number, config.label, mention);
+  const clone = await gh.privateClone();
   const no = !pr.ours ? "this pull request is not mine"
+    : clone && privateModels(config.models).length === 0 ? NO_PRIVATE
     : rejection(pr.approval) ?? (pr.remarks.length === 0 ? "I found no review remarks from someone with write access since my last commit" : null);
   if (no) {
     // Una mención en un PR o issue ajeno se contesta, pero no se le cambian las etiquetas.
@@ -92,7 +97,7 @@ async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job): P
   const progress = await Progress.start(gh, number, footer(), REVIEW_STEPS);
   let end = "failed";
   try {
-    const r = await solve(repo, number, { ask: reviewPrompt(safeText(pr.title, 100), pr.remarks, repo.test) }, pr.sha, (s) => progress.at(s));
+    const r = await solve(repo, number, { ask: reviewPrompt(safeText(pr.title, 100), pr.remarks, repo.test) }, pr.sha, (s) => progress.at(s), undefined, clone);
     if (r.changes.length === 0) {
       end = "no-change";
       await progress.end(true, `I did not change anything.\n\n${safeText(r.summary)}`);
@@ -130,23 +135,26 @@ type Solution = { changes: Change[]; summary: string; model: string; proof: "fai
 /** Un issue pasa por todas las fases; un pedido suelto, como atender una revisión, es una sola. */
 export type Task = { issue: Issue } | { ask: string };
 
-export async function solve(repo: Repo, number: number, task: Task, sha: string, report: (step: Step) => Promise<void>, reproduced: (output: string) => Promise<void> = async () => {}): Promise<Solution> {
+export async function solve(repo: Repo, number: number, task: Task, sha: string, report: (step: Step) => Promise<void>, reproduced: (output: string) => Promise<void> = async () => {}, clone: (() => Promise<Lease>) | null = null): Promise<Solution> {
+  const models = clone ? privateModels(config.models) : config.models;
   await using vm = await Sandbox.create(`${config.name}-${number}`, repo.image);
   // Con internet, pero sin haber leído el issue y sin ninguna llave.
   await prepare(vm, `set -e
     mkdir -p /root/work /root/.config/opencode
     echo "$CONFIG" | base64 -d > /root/.config/opencode/opencode.json
     echo "$COLLECTOR" | base64 -d > /root/cambios.mjs
-    ${install(config.models)}
-    git clone -q https://github.com/${repo.repo}.git ${DIR} && cd ${DIR} && git checkout -q ${sha}
+    ${install(models)}`, 420, { CONFIG: b64(opencodeConfig(models)), COLLECTOR: b64(collector) });
+  await fetchCode(vm, repo, sha, clone);
+  await prepare(vm, `set -e
+    cd ${DIR}
     ${repo.setup}
-    cd ${DIR} && git add -A && git update-ref refs/tags/${BASE} $(git write-tree)`, 420, { CONFIG: b64(opencodeConfig(config.models)), COLLECTOR: b64(collector) });
+    cd ${DIR} && git add -A && git update-ref refs/tags/${BASE} $(git write-tree)`, 420);
   const problems: string[] = [];
   let why: Failure | null = null;
   const beaten = new Set<string>();
   let done: Fix | null = null;
-  const awake = config.models.filter((m) => (resting.get(m) ?? 0) < Date.now());
-  for (const model of awake.length ? awake : config.models) {
+  const awake = models.filter((m) => (resting.get(m) ?? 0) < Date.now());
+  for (const model of awake.length ? awake : models) {
     const { host, secret } = source(model);
     // Ya lo intentó este mismo modelo con otra cuenta y no pudo: repetirlo solo gasta.
     if (beaten.has(split(model)[1])) continue;
@@ -179,9 +187,26 @@ export async function solve(repo: Repo, number: number, task: Task, sha: string,
   return { changes, summary, model, proof: before.code === 0 ? "passes-before" : "fails-before" };
 }
 
-async function prepare(vm: Sandbox, script: string, seconds: number, env: Record<string, string>) {
+async function prepare(vm: Sandbox, script: string, seconds: number, env: Record<string, string> = {}) {
   const r = await vm.exec(script, seconds, env);
   if (r.code !== 0) throw new Failure("the repository did not install in a clean sandbox. If trying again does not help, check its `setup` command", `preparar el repo falló (${r.code}): ${(r.stderr || r.stdout).slice(-400)}`);
+}
+
+/** El permiso va en el entorno de este único comando, que no corre nada del repo, y se revoca antes de seguir. */
+async function fetchCode(vm: Sandbox, repo: Repo, sha: string, clone: (() => Promise<Lease>) | null) {
+  const script = `git clone -q https://github.com/${repo.repo}.git ${DIR} && cd ${DIR} && git checkout -q ${sha}`;
+  if (!clone) return prepare(vm, script, 420);
+  const { token, revoke } = await clone();
+  try {
+    await prepare(vm, script, 420, {
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
+      GIT_CONFIG_VALUE_0: `Authorization: Basic ${b64(`x-access-token:${token}`)}`,
+    });
+  } finally {
+    await revoke(); // si falla, el trabajo termina aquí: nada del repo corre con el permiso vivo
+  }
 }
 
 const MAX_WAITS = 4;

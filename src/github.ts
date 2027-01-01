@@ -7,9 +7,13 @@ const API = "https://api.github.com";
 type Json = any;
 export type Comment = { id: number; number: number; by: string; bot: boolean; at: string; body: string };
 
+/** Permiso para clonar un solo repo privado. Entra en la VM, así que solo lee y se revoca apenas se usa. */
+export type Lease = { token: string; revoke(): Promise<void> };
+
 export type Auth = {
   token(repo: string): Promise<string>;
-  /** Repos públicos donde está instalada, solo en las cuentas permitidas. */
+  lease?(repo: string): Promise<Lease>;
+  /** Repos donde está instalada, solo en las cuentas permitidas. */
   installed(owners: string[]): Promise<string[]>;
 };
 
@@ -38,8 +42,14 @@ export function authFrom(env = process.env): Auth {
     (await request(jwt(), "POST", `/app/installations/${installation}/access_tokens`, scope)).token as string;
   let owner: string | null = null;
 
+  const installation = async (repo: string): Promise<number> => (await request(jwt(), "GET", `/repos/${repo}/installation`)).id;
+
   return {
-    token: (repo) => cached(repo, async () => issue((await request(jwt(), "GET", `/repos/${repo}/installation`)).id, {
+    async lease(repo) {
+      const token = await issue(await installation(repo), { repositories: [repo.split("/")[1]], permissions: { contents: "read" } });
+      return { token, revoke: () => request(token, "DELETE", "/installation/token") };
+    },
+    token: (repo) => cached(repo, async () => issue(await installation(repo), {
       repositories: [repo.split("/")[1]],
       permissions: { contents: "write", issues: "write", pull_requests: "write" },
     })),
@@ -52,8 +62,7 @@ export function authFrom(env = process.env): Auth {
         const token = await cached(`installation:${i.id}`, () => issue(i.id, { permissions: { metadata: "read" } }));
         for (let page = 1; ; page++) {
           const { repositories } = await request(token, "GET", `/installation/repositories?per_page=100&page=${page}`);
-          // La VM clona sin token: un repo privado no le sirve.
-          names.push(...repositories.filter((r: Json) => !r.private && !r.archived).map((r: Json) => r.full_name));
+          names.push(...repositories.filter((r: Json) => !r.archived).map((r: Json) => r.full_name));
           if (repositories.length < 100) break;
         }
       }
@@ -64,7 +73,7 @@ export function authFrom(env = process.env): Auth {
 
 /** Una lectura se repite si GitHub falla; una escritura no, porque puede haber entrado. */
 async function request(token: string, method: string, path: string, body?: object): Promise<Json> {
-  for (let left = method === "GET" || path === "/graphql" ? 2 : 0; ; left--) {
+  for (let left = ["GET", "DELETE"].includes(method) || path === "/graphql" ? 2 : 0; ; left--) {
     try {
       return await requestOnce(token, method, path, body);
     } catch (e) {
@@ -103,7 +112,7 @@ export type Review = { title: string; branch: string; sha: string; ours: boolean
 export type Issue = { number: number; title: string; body: string; note?: string };
 
 export class GitHub {
-  constructor(private repo: string, private token: (repo: string) => Promise<string>) {}
+  constructor(private repo: string, private token: (repo: string) => Promise<string>, private reader?: Auth["lease"]) {}
   private etags = new Map<string, { tag: string; data: Json }>();
 
   /** Lectura repetida: si no cambió nada, GitHub responde 304 y no descuenta cupo. */
@@ -243,6 +252,14 @@ export class GitHub {
   async base(): Promise<{ branch: string; sha: string }> {
     const { default_branch: branch } = await this.call("GET", `/repos/${this.repo}`);
     return { branch, sha: (await this.call("GET", `/repos/${this.repo}/git/ref/heads/${branch}`)).object.sha };
+  }
+
+  /** Cómo clonar un repo privado, o null si es público. Lo que GitHub no declare público se trata como privado. */
+  async privateClone(): Promise<(() => Promise<Lease>) | null> {
+    if ((await this.call("GET", `/repos/${this.repo}`)).private === false) return null;
+    const { reader, repo } = this;
+    if (!reader) throw new Error("un repo privado necesita la GitHub App: GITHUB_TOKEN no se puede acotar ni revocar");
+    return () => reader(repo);
   }
 
   /** Crea el commit por API: el contenido no confiable nunca toca un git ni un disco de este servidor. */

@@ -33,6 +33,9 @@ export function checkModel(model: string, allowPaid: boolean): string {
   return model;
 }
 
+/** El código privado solo va a Claude: un modelo gratis puede guardar lo que lee. */
+export const privateModels = (models: string[]) => models.filter((m) => source(m).engine === "claude");
+
 type Env = Record<string, string | undefined>;
 export const hasSecret = (env: Env, name: string) => Boolean(env[name] || env[`${name}_FILE`]);
 

@@ -55,7 +55,7 @@ The label shows the result: `becario-done`, `becario-no-change`, `becario-failed
 
 1. It reads the issue and its approval in one query. If the text changed after the approval, it refuses.
 2. It creates a microVM and runs `setup`, before reading the issue and without any key.
-3. It closes the network, except for the model provider, and checks that it is closed. The VM gets a fake key that is swapped for the real one outside. It never has a GitHub token.
+3. It closes the network, except for the model provider, and checks that it is closed. The VM gets a fake key that is swapped for the real one outside. It has no GitHub token: for a private repository it gets a read-only one just to clone, and that is revoked before `setup`.
 4. The model writes a test that fails, and the bot posts that failure in the issue. Then the model looks for the fix.
 5. If the suite does not pass, the model gets a second turn. If the model fails, the next one starts from scratch. The same model is not repeated on another account, unless the first one ran out of quota.
 6. The bot runs the suite with the fix and again without it, to know whether the new test proves anything.
@@ -99,7 +99,7 @@ await start({ sandboxes: { cloud }, defaults: { BECARIO_SANDBOX: "cloud", BECARI
 
 ## Limits
 
-- Public repositories only: the VM clones without a token.
+- Private repositories need a Claude key: private code never goes to free models. Private dependencies that `setup` downloads from other repositories do not work.
 - One issue at a time, in a VM with 2 GB of memory.
 - The model does not read HTML comments or invisible characters in the issue, because the person who approves it cannot see them. This is a filter, not a guarantee.
 - Code inside the VM can lie about its own tests. The pull request's CI and your review are the final check. That CI must not expose secrets to `becario/*` branches.

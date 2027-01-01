@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config } from "../src/config.ts";
-import { GitHub, setRetryMs } from "../src/github.ts";
+import { authFrom, GitHub, setRetryMs } from "../src/github.ts";
 import { addSandboxes, orphans } from "../src/sandbox.ts";
 import { type Job, Store } from "../src/store.ts";
 import { asked, Watcher } from "../src/watch.ts";
@@ -27,6 +28,7 @@ let flaky = 0;
 let comments: any[];
 let files: Record<string, string>;
 let onAgent: (() => void) | null;
+let hidden: unknown;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "becario-"));
@@ -39,6 +41,7 @@ beforeEach(() => {
   comments = [];
   files = {};
   onAgent = null;
+  hidden = false;
   flaky = 0;
   issue = { state: "open", labels: ["becario"] };
   globalThis.fetch = (async (url: string, init: any) => {
@@ -65,7 +68,7 @@ beforeEach(() => {
     if (path.includes("/issues?")) return json(issue.labels.some((l: string) => path.includes(`labels=${l}&`)) ? [{ number: 7 }] : []);
     if (/\/issues\/[78]$/.test(path)) return json({ state: issue.state, labels: issue.labels.map((name: string) => ({ name })) });
     if (path.includes("/pulls?")) return json(pulls);
-    return json({ id: 1, sha: "s", tree: { sha: "t" }, object: { sha: "base" }, default_branch: "main", html_url: "https://github.com/o/r/pull/8" });
+    return json({ id: 1, sha: "s", tree: { sha: "t" }, object: { sha: "base" }, default_branch: "main", private: hidden, html_url: "https://github.com/o/r/pull/8" });
   }) as any;
 });
 afterEach(() => {
@@ -457,4 +460,85 @@ test("lo de antes de llamarse Becario se sigue reconociendo: su archivo y sus ra
     pulls = pull(ref);
     expect(await gh.pullFor(7)).toBe(url);
   }
+});
+
+const leased = (revoke = async () => void vm.log.push(["revoke"])) => new GitHub("o/r", async () => "t", async () => ({ token: "SOLO-LECTURA", revoke }));
+const runPrivate = (gh = leased(), job: Partial<Job> = {}) => runJob(gh, { ...repo, setup: "INSTALA" }, { repo: "o/r", number: 7, pull: false, ...job });
+const carries = (a: string[]) => a.some((x) => x.includes("SOLO-LECTURA") || x.includes(Buffer.from("x-access-token:SOLO-LECTURA").toString("base64")));
+
+test("un repo privado se clona con un permiso que muere antes del setup, y solo lo ve ese comando", () => withChain(async () => {
+  hidden = true;
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await runPrivate()).toBe("done");
+  const at = (what: string) => vmLog().findIndex((a) => a.at(-1)!.includes(what));
+  expect(vmLog().filter(carries).map((a) => a.at(-1)!.split(" ").slice(0, 2).join(" "))).toEqual(["git clone"]);
+  expect(at("git clone")).toBeLessThan(at("revoke"));
+  expect(at("revoke")).toBeLessThan(at("INSTALA"));
+  expect(vmLog().find(carries)!.at(-1)).not.toContain("SOLO-LECTURA");
+}));
+
+test("sin poder revocar el permiso no corre nada del repo, y si el clonado falla se revoca igual", () => withChain(async () => {
+  hidden = true;
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await runPrivate(leased(async () => { throw new Error("GitHub caído"); }))).toBe("failed");
+  expect(vmLog().some((a) => a.at(-1)!.includes("INSTALA"))).toBe(false);
+  expect(opened()).toBeUndefined();
+
+  vm.log = [];
+  issue.labels = ["becario"];
+  const create = fake.create;
+  fake.create = async (name) => {
+    const m = await create(name);
+    return { ...m, exec: async (script, s, env) => (script.startsWith("git clone") ? { code: 128, stdout: "", stderr: "no" } : m.exec(script, s, env)) };
+  };
+  try {
+    expect(await runPrivate()).toBe("failed");
+    expect(vmLog().filter((a) => a[0] === "revoke")).toHaveLength(1);
+  } finally {
+    fake.create = create;
+  }
+}));
+
+test("el código privado nunca llega a un modelo gratis, ni con Claude sin cupo", () => withChain(async () => {
+  for (const unknown of [true, undefined, null]) {
+    hidden = unknown;
+    vm.log = [];
+    issue.labels = ["becario"];
+    forget();
+    plan({ agent: [broke, spent, { say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+    expect(await runPrivate()).toBe("failed");
+    // Con las dos cuentas descansando, se insiste con ellas: no se cae al gratis.
+    issue.labels = ["becario"];
+    plan({ agent: [broke, spent, { say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+    expect(await runPrivate()).toBe("failed");
+    expect(new Set(keys())).toEqual(new Set(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]));
+  }
+}));
+
+test("sin Claude, un repo privado se rechaza antes de abrir una VM, también en una revisión", async () => {
+  hidden = true;
+  pr = review();
+  plan({ agent: [{ say: "x" }], changes: [[fix]], suite: [0] });
+  for (const job of [{}, { number: 8, pull: true }]) {
+    issue.labels = ["becario"];
+    expect(await runPrivate(leased(), job)).toBe("rejected");
+    expect(calls.findLast((c) => c.path.endsWith("/comments"))!.body.body).toContain("only send private code to Claude");
+  }
+  expect(vmLog()).toEqual([]);
+});
+
+test("el permiso para clonar es de un solo repo, solo lee, y se revoca con él mismo", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const sent: { method: string; path: string; auth: string; body: any }[] = [];
+  globalThis.fetch = (async (url: string, init: any) => {
+    sent.push({ method: init.method, path: url.replace("https://api.github.com", ""), auth: init.headers.authorization, body: init.body && JSON.parse(init.body) });
+    return init.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ id: 5, token: "ghs_x" });
+  }) as any;
+  const auth = authFrom({ GITHUB_APP_ID: "1", GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: "pkcs8", format: "pem" }) as string } as any);
+  const lease = await auth.lease!("o/r");
+  expect(sent.at(-1)!.body).toEqual({ repositories: ["r"], permissions: { contents: "read" } });
+  await lease.revoke();
+  expect(sent.at(-1)).toMatchObject({ method: "DELETE", path: "/installation/token", auth: "Bearer ghs_x" });
+  // Un token fijo no se puede acotar: con él no hay repos privados.
+  expect(authFrom({ GITHUB_TOKEN: "x" } as any).lease).toBeUndefined();
 });

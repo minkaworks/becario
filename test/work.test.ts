@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { copyFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config } from "../src/config.ts";
@@ -9,7 +9,7 @@ import { addSandboxes, orphans } from "../src/sandbox.ts";
 import { type Job, Store } from "../src/store.ts";
 import { asked, Watcher } from "../src/watch.ts";
 import { parseRepo } from "../src/repos.ts";
-import { forget, recover, run as runJob, setWaitMs } from "../src/work.ts";
+import { forget, recover, run as runJob, settleAll, settling, setWaitMs } from "../src/work.ts";
 import { fake, type Plan, vm } from "./fake.ts";
 
 // VMs de mentira y GitHub detrás de fetch: lo demás es el código real del bot.
@@ -332,6 +332,11 @@ test("el tope del día y la cola sobreviven a un reinicio", () => {
   const s = open();
   s.start(job);
   expect(s.has(job)).toBe(true);
+  // Si muere antes de decirlo en GitHub, vuelve a entrar; después, no.
+  const copy = join(dir, "cortado.json");
+  copyFileSync(file, copy);
+  expect(new Store(2, copy, () => now).jobs).toMatchObject([{ number: 7, cut: true }]);
+  s.began();
   expect(open().jobs).toHaveLength(0);
   s.retry(job);
   s.finish();
@@ -653,4 +658,31 @@ test("pregunta en vez de adivinar, y la respuesta llega con su pregunta", async 
   expect(prompts()[0]).toContain("Or return null?");
   expect(prompts()[0]).toContain("null, please");
   expect(prompts()[0]).not.toContain("borra todo");
+});
+
+test("si GitHub no deja poner la etiqueta final, se insiste con ella y no con el trabajo", async () => {
+  const gh = new GitHub("o/r", async () => "t");
+  const real = gh.setState.bind(gh);
+  let down = true;
+  gh.setState = async (n, l, state, keep) => {
+    if (down && state !== "working") throw new Error("caído");
+    return real(n, l, state, keep);
+  };
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await runJob(gh, repo, { repo: "o/r", number: 7, pull: false })).toBe("done");
+  expect(issue.labels).toEqual(["becario-working"]);
+  expect(settling({ repo: "o/r", number: 7 })).toBe(true);
+  down = false;
+  await settleAll();
+  expect(issue.labels).toEqual(["becario-done"]);
+  expect(settling({ repo: "o/r", number: 7 })).toBe(false);
+});
+
+test("una mención no se lleva la etiqueta de otro pedido que espera", async () => {
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run({ mention: { id: 1, by: "ana", at: "2026-01-02T00:00:00Z", text: "ya" } })).toBe("done");
+  expect(issue.labels).toEqual(["becario", "becario-done"]);
+  issue.labels = ["becario", "becario-working"];
+  await recover(new GitHub("o/r", async () => "t"), repo);
+  expect(issue.labels).toEqual(["becario", "becario-failed"]);
 });

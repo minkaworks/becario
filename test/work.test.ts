@@ -150,6 +150,61 @@ test("un modelo sin cupo descansa: el siguiente trabajo va directo al de respald
   forget();
 });
 
+const chain = ["claude-api/claude-x", "claude-plan/claude-x", "openrouter/z/glm:free"];
+async function withChain(body: () => Promise<void>) {
+  const before = config.models;
+  config.models = chain;
+  try {
+    await body();
+  } finally {
+    config.models = before;
+    forget();
+  }
+}
+const keys = () => vmLog().filter((a) => a[0] === "close").map((a) => a[1]);
+const broke = { fail: 1, raw: '{"type":"result","is_error":true,"result":"Credit balance is too low"}' };
+const spent = { fail: 75, raw: `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":${Math.floor(Date.now() / 1000) + 5 * 3600}}}` };
+
+test("sin créditos sigue el plan, sin plan sigue el gratis, y cada uno vuelve a su hora", () => withChain(async () => {
+  plan({ agent: [broke, spent, { say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run()).toBe("done");
+  expect(keys()).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY"]);
+  expect(opened().body).toContain("openrouter/z/glm:free");
+
+  // El siguiente trabajo no pierde tiempo en las dos cuentas agotadas.
+  vm.log = [];
+  issue.labels = ["becario"];
+  plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+  expect(await run()).toBe("done");
+  expect(keys()).toEqual(["OPENROUTER_API_KEY"]);
+
+  // A las dos horas se prueban otra vez los créditos; el plan dijo que vuelve en cinco.
+  const now = Date.now;
+  Date.now = () => now() + 2 * 3600_000;
+  try {
+    vm.log = [];
+    issue.labels = ["becario"];
+    plan({ agent: [broke, { say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+    expect(await run()).toBe("done");
+    expect(keys()).toEqual(["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"]);
+  } finally {
+    Date.now = now;
+  }
+}));
+
+test("si Claude no pudo con el bug, no gasta el plan en repetirlo con el mismo modelo", () => withChain(async () => {
+  plan({ agent: [{ say: "x" }], changes: [[fix]], suite: [1] });
+  expect(await run()).toBe("failed");
+  expect(keys()).toEqual(["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"]);
+  expect(said()).toContain("my change did not pass the checks");
+}));
+
+test("si el primero no tenía cupo, el motivo que se cuenta es el del que sí trabajó", () => withChain(async () => {
+  plan({ agent: [broke, spent, { fail: 124 }], changes: [[]], suite: [0] });
+  expect(await run()).toBe("failed");
+  expect(said()).toContain("the model ran out of time");
+}));
+
 const prompts = () => vmLog().filter((a) => a.at(-1)!.includes("opencode run")).map((a) => Buffer.from(a.find((x) => x.startsWith("PROMPT="))!.slice(7), "base64").toString());
 const better = { ...fix, content: "mejor" };
 

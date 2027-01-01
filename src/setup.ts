@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { APP_FILE, HOME, readApp } from "./home.ts";
+import { hasSecret, secrets } from "./models.ts";
 
 const escape = (s: string) => s.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 
@@ -64,8 +65,24 @@ export function save(app: { id: number; slug: string; pem: string }, home = HOME
   chmodSync(home, 0o700);
   writeFileSync(join(home, "app.json"), JSON.stringify({ id: app.id, slug: app.slug, pem: app.pem }), { mode: 0o600 });
   if (existsSync(join(home, "env"))) return;
-  writeFileSync(join(home, "env"), `# Free model on OpenRouter: create a key at https://openrouter.ai/keys and give it a spending limit.\nOPENROUTER_API_KEY=\nBECARIO_MAX_PER_DAY=5\n`, { mode: 0o600 });
+  writeFileSync(join(home, "env"), ENV, { mode: 0o600 });
 }
+
+/** Las llaves que haya deciden el orden. Una vacía no cuenta. */
+const ENV = `# Fill in the ones you have. The bot uses them in this order, and moves on when one runs out.
+
+# 1. Claude API: https://platform.claude.com/settings/keys
+#    Max, Ultra and Team plans include monthly credits. Turn off auto-reload so it can never charge you.
+ANTHROPIC_API_KEY=
+
+# 2. Your Claude plan: the token that \`claude setup-token\` prints. It spends the same limits you use.
+CLAUDE_CODE_OAUTH_TOKEN=
+
+# 3. Free models on OpenRouter: https://openrouter.ai/keys
+OPENROUTER_API_KEY=
+
+BECARIO_MAX_PER_DAY=5
+`;
 
 type Check = { name: string; ok: boolean; fix?: string };
 
@@ -76,7 +93,7 @@ export async function doctor(): Promise<Check[]> {
   const { parseRepo, readRepoFile, REPO_FILE } = await import("./repos.ts");
   const { provider } = await import("./sandbox.ts");
   provider(); // un BECARIO_SANDBOX que no existe se dice aquí, no al primer issue
-  const checks: Check[] = [];
+  const checks: Check[] = [{ name: `models, in order: ${config.models.join(", ")}`, ok: true }];
   const add = (name: string, ok: boolean, fix?: string) => void checks.push({ name, ok, ...(!ok && { fix }) });
 
   if (config.sandbox === "microsandbox") {
@@ -84,8 +101,7 @@ export async function doctor(): Promise<Check[]> {
     add("microsandbox is installed", Boolean(msb), "curl -fsSL https://install.microsandbox.dev | sh");
     if (process.platform === "linux") add("this user can use KVM", canOpen("/dev/kvm"), "enable virtualization, then: sudo usermod -aG kvm $USER (and log in again)");
     if (msb) add("microsandbox can run", Bun.spawnSync(["msb", "doctor"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0, "run: msb doctor");
-    const keyed = config.models.some((m) => m.startsWith("openrouter/"));
-    if (keyed) add("OpenRouter key", Boolean(process.env.OPENROUTER_API_KEY || process.env.OPENROUTER_API_KEY_FILE), `set OPENROUTER_API_KEY in ${join(HOME, "env")}`);
+    for (const s of secrets(config.models)) add(s, hasSecret(process.env, s), `set ${s} in ${join(HOME, "env")}`);
   }
   const app = readApp();
   if (app) add("the GitHub key is private", (statSync(APP_FILE).mode & 0o077) === 0, `chmod 600 ${APP_FILE}`);

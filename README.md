@@ -1,6 +1,6 @@
 # Becario
 
-A bot you host yourself. It takes GitHub issues you approve, reproduces the bug in a disposable microVM and opens a draft pull request. It runs [OpenCode](https://opencode.ai) with free models, and needs no domain, webhook or public port.
+A bot you host yourself. It takes GitHub issues you approve, reproduces the bug in a disposable microVM and opens a draft pull request. It works with Claude, with free models, or with both in order, and needs no domain, webhook or public port.
 
 ## Install it
 
@@ -9,7 +9,7 @@ You need Linux with KVM or an Apple Silicon Mac, [Bun](https://bun.sh) 1.4.5 or 
 ```sh
 bun install -g git+https://github.com/minkaworks/becario.git
 becario init --name my-bot    # creates your GitHub App; add --org if an organization owns it
-$EDITOR ~/.config/becario/env      # your OpenRouter key; give it a spending limit
+$EDITOR ~/.config/becario/env      # the keys you have: one is enough
 becario doctor                # says what is missing and how to fix it
 becario run
 ```
@@ -24,6 +24,21 @@ test: npm test          # required; runs without internet
 test_files: ^test/      # optional; regular expression that says which files are tests
 image: node:24-bookworm # optional; it must have bash, git and curl
 ```
+
+## Choose what pays for it
+
+Fill in the keys you have in `~/.config/becario/env`. The bot uses them in this order, and moves on when one runs out:
+
+| Key | What it spends | Runs on |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | Claude API. Max, Ultra and Team plans [include monthly credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers) | Claude Code (`claude -p`) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Your Claude plan, with the token from `claude setup-token`. These are the same limits you use | Claude Code (`claude -p`) |
+| `OPENROUTER_API_KEY` | Free models: GLM 5.3, then Nemotron 3 Ultra | [OpenCode](https://opencode.ai) |
+
+- It tries an exhausted key again after an hour, or when the plan says its limit resets.
+- **So that it never charges you:** turn off auto-reload in the Claude Console and buy no extra credits there. On your plan, the bot stops as soon as Claude reports usage beyond it.
+- **Your plan is yours:** use its token only for your own bot. If a team shares the bot, use an API key. Claude never runs inside OpenCode.
+- For another order, or only some of them, set `BECARIO_MODELS`. For example: `claude-plan/claude-sonnet-5-6,openrouter/z-ai/glm-5.3:free`.
 
 ## Use it
 
@@ -40,9 +55,9 @@ The label shows the result: `becario-done`, `becario-no-change`, `becario-failed
 
 1. It reads the issue and its approval in one query. If the text changed after the approval, it refuses.
 2. It creates a microVM and runs `setup`, before reading the issue and without any key.
-3. It closes the network, except for the model provider, and checks that it is closed. The VM gets a fake OpenRouter key that is swapped for the real one outside. It never has a GitHub token.
+3. It closes the network, except for the model provider, and checks that it is closed. The VM gets a fake key that is swapped for the real one outside. It never has a GitHub token.
 4. The model writes a test that fails, and the bot posts that failure in the issue. Then the model looks for the fix.
-5. If the suite does not pass, the model gets a second turn. If the model fails, the backup model starts from scratch.
+5. If the suite does not pass, the model gets a second turn. If the model fails, the next one starts from scratch. The same model is not repeated on another account, unless the first one ran out of quota.
 6. The bot runs the suite with the fix and again without it, to know whether the new test proves anything.
 7. It checks the changed files and commits through the API. It refuses changes to CI, dependencies, agent configuration and symbolic links.
 8. It opens a draft pull request. A person reviews and merges it.
@@ -54,8 +69,9 @@ Set them in `~/.config/becario/env` or in the environment. The environment wins.
 | Variable | Default | What it does |
 |---|---|---|
 | `BECARIO_OWNERS` | the App's owner | Other accounts where it can work, separated by commas. It ignores the rest |
-| `BECARIO_MODELS` | GLM 5.3, then Nemotron 3 Ultra | Models in order, separated by commas: `openrouter/…:free`. OpenCode's own free models (`opencode/…-free`) work too, but its terms do not allow unattended use |
-| `BECARIO_ALLOW_PAID` | off | `1` allows models that are not free |
+| `BECARIO_MODELS` | from your keys | Models in order, separated by commas: `claude-api/…`, `claude-plan/…` or `openrouter/…:free`. OpenCode's own free models (`opencode/…-free`) work too, but its terms do not allow unattended use |
+| `BECARIO_CLAUDE_MODEL` | `claude-opus-5-6` | The Claude model, when `BECARIO_MODELS` is not set |
+| `BECARIO_ALLOW_PAID` | off | `1` allows OpenRouter and OpenCode models that are not free |
 | `BECARIO_MAX_PER_DAY` | 5 | Jobs per day |
 | `BECARIO_AGENT_SECONDS` | 900 | Longest turn of the model |
 | `BECARIO_REPRODUCE` | on | `0` asks for the test and the fix in one turn |

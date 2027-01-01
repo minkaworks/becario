@@ -1,9 +1,10 @@
 import type { Issue } from "./github.ts";
+import { source, split } from "./models.ts";
 import type { Remark } from "./policy.ts";
 
-const split = (model: string) => [model.slice(0, model.indexOf("/")), model.slice(model.indexOf("/") + 1)] as const;
-
-export function opencodeConfig(models: string[]): string {
+/** Solo los modelos que atiende OpenCode: los de Claude no le tocan. */
+export function opencodeConfig(all: string[]): string {
+  const models = all.filter((m) => source(m).engine === "opencode");
   const byProvider = Map.groupBy(models.map(split), ([p]) => p);
   return JSON.stringify({
     $schema: "https://opencode.ai/config.json",
@@ -115,35 +116,18 @@ export const STALLED = 76;
 export const BUSY = 77;
 
 /**
- * Corre OpenCode y lo vigila: sin cupo reintenta callado, y una llamada colgada no termina nunca. En los dos casos se corta
+ * Corre el agente y lo vigila: sin cupo reintenta callado, y una llamada colgada no termina nunca. En los dos casos se corta
  * enseguida, en vez de gastar todo el tiempo, y entra el modelo de respaldo.
  */
-export const agentScript = (dir: string, command: string, seconds: number, stall = 300) => `cd ${dir}; o=/root/agente.jsonl; l=/root/agente.log; : >$o; : >$l
-${command} --print-logs </dev/null >$o 2>$l & p=$!; c=; end=$((SECONDS+${seconds})); size=; still=$SECONDS
+export const agentScript = (dir: string, command: string, seconds: number, limit: string, stall = 300) => `cd ${dir}; o=/root/agente.jsonl; l=/root/agente.log; : >$o; : >$l
+${command} </dev/null >$o 2>$l & p=$!; c=; end=$((SECONDS+${seconds})); size=; still=$SECONDS
 while kill -0 $p 2>/dev/null; do
   sleep 2; now=$(cat $o $l | wc -c)
   [ "$now" = "$size" ] || { size=$now; still=$SECONDS; }
-  if grep -qiE '(stream error|"type":"error").*(usage limit|rate limit|quota|insufficient credit)' $l $o; then c=${LIMIT}
+  if grep -qiE '${limit}' $l $o; then c=${LIMIT}
   elif [ $((SECONDS-still)) -ge ${stall} ]; then c=${STALLED}
   elif [ $SECONDS -ge $end ]; then c=124; fi
   [ -z "$c" ] || { kill $p; sleep 1; kill -9 $p; break; } 2>/dev/null
 done
 wait $p 2>/dev/null; e=$?
 if [ -z "$c" ] && [ $e != 0 ] && grep -qiE '"type":"error".*(temporarily|retry shortly|overloaded)' $o; then c=${BUSY}; fi; cat $o; tail -c 600 $l >&2; exit \${c:-$e}`;
-
-/** Último texto del modelo en la salida JSON de OpenCode, y el error si lo hubo. */
-export function readEvents(jsonl: string): { summary: string; error: string | null } {
-  let summary = "";
-  let error: string | null = null;
-  for (const line of jsonl.split("\n")) {
-    let e: any;
-    try {
-      e = JSON.parse(line);
-    } catch {
-      continue; // OpenCode mezcla avisos que no son JSON
-    }
-    if (e?.type === "text" && typeof e.part?.text === "string") summary = e.part.text;
-    if (e?.type === "error") error = JSON.stringify(e.error ?? e).slice(0, 300);
-  }
-  return { summary, error };
-}

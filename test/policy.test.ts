@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { opencodeConfig, prompt, readEvents } from "../src/agent.ts";
-import { freeModel } from "../src/config.ts";
+import { opencodeConfig, prompt } from "../src/agent.ts";
 import { nextLabels } from "../src/github.ts";
 import { codeBlock, onlyFailures, parseChanges, rejection, safeText, visibleText } from "../src/policy.ts";
 import { Progress, render } from "../src/progress.ts";
@@ -89,22 +88,6 @@ test("la salida de la VM no puede salirse de su bloque", () => {
   expect(b.match(/```/g)).toHaveLength(2);
   expect(codeBlock("\x1b[31mrojo\x1b[0m")).toBe("```text\nrojo\n```");
   expect(b.length).toBeLessThan(80);
-});
-
-test("un modelo pagado hay que pedirlo", () => {
-  expect(freeModel("openrouter/a/b:free", false)).toBe("openrouter/a/b:free");
-  expect(freeModel("opencode/a-free", false)).toBe("opencode/a-free");
-  expect(() => freeModel("openrouter/a/b", false)).toThrow();
-  expect(() => freeModel("openrouter/a/b-free", false)).toThrow();
-  expect(() => freeModel("opencode/a", false)).toThrow();
-  expect(freeModel("openrouter/a/b", true)).toBe("openrouter/a/b");
-  expect(() => freeModel("a/b:free", true)).toThrow();
-});
-
-test("lee el resumen final entre avisos sueltos", () => {
-  const out = 'aviso\n{"type":"text","part":{"text":"uno"}}\n{"type":"text","part":{"text":"dos"}}\n';
-  expect(readEvents(out)).toEqual({ summary: "dos", error: null });
-  expect(readEvents('{"type":"error","error":{"name":"X"}}').error).toContain("X");
 });
 
 test("el issue no puede cerrar su propia etiqueta en el prompt", () => {

@@ -1,7 +1,8 @@
 /// <reference path="./text.d.ts" />
-import { agentScript, BUSY, criticPrompt, fixPrompt, LIMIT, opencodeConfig, prompt, readEvents, repairPrompt, reproducePrompt, reviewPrompt, STALLED } from "./agent.ts";
+import { agentScript, BUSY, criticPrompt, fixPrompt, LIMIT, opencodeConfig, prompt, repairPrompt, reproducePrompt, reviewPrompt, STALLED } from "./agent.ts";
 import { config } from "./config.ts";
 import type { GitHub, Issue } from "./github.ts";
+import { command, install, limitPattern, readReply, source, split, stallSeconds } from "./models.ts";
 import { type Change, codeBlock, Failure, onlyFailures, parseChanges, rejection, safeText } from "./policy.ts";
 import { Progress, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
 import type { Repo } from "./repos.ts";
@@ -136,29 +137,36 @@ export async function solve(repo: Repo, number: number, task: Task, sha: string,
     mkdir -p /root/work /root/.config/opencode
     echo "$CONFIG" | base64 -d > /root/.config/opencode/opencode.json
     echo "$COLLECTOR" | base64 -d > /root/cambios.mjs
+    ${install(config.models)}
     git clone -q https://github.com/${repo.repo}.git ${DIR} && cd ${DIR} && git checkout -q ${sha}
     ${repo.setup}
     cd ${DIR} && git add -A && git update-ref refs/tags/${BASE} $(git write-tree)`, 420, { CONFIG: b64(opencodeConfig(config.models)), COLLECTOR: b64(collector) });
   const problems: string[] = [];
-  let reason: string | null = null;
+  let why: Failure | null = null;
+  const beaten = new Set<string>();
   let done: Fix | null = null;
   const awake = config.models.filter((m) => (resting.get(m) ?? 0) < Date.now());
   for (const model of awake.length ? awake : config.models) {
-    const keyed = model.startsWith("openrouter/");
+    const { host, secret } = source(model);
+    // Ya lo intentó este mismo modelo con otra cuenta y no pudo: repetirlo solo gasta.
+    if (beaten.has(split(model)[1])) continue;
     try {
-      await vm.lock(keyed ? "openrouter.ai" : "opencode.ai", keyed);
+      await vm.lock(host, secret);
       await report("agent");
       done = await attempt(vm, repo, task, model, report, reproduced);
       break;
     } catch (e) {
-      // El primer modelo es el principal: su motivo dice más que el del respaldo.
-      if (e instanceof Failure) reason ??= e.reason;
+      if (e instanceof Failure) {
+        // El primer modelo es el principal: su motivo dice más que el del respaldo, salvo que ni haya podido trabajar.
+        if (!why || (why.outside && !e.outside)) why = e;
+        if (!e.outside) beaten.add(split(model)[1]);
+      }
       problems.push(`${model}: ${e instanceof Error ? e.message : e}`);
       console.error(`${repo.repo}#${number} con ${model}:`, e instanceof Error ? e.message : e);
       await vm.must("dejar el repo como estaba", `cd ${DIR} && git read-tree --reset -u ${BASE} && git clean -fdq`, 60);
     }
   }
-  if (!done) throw reason ? new Failure(reason, problems.join("; ")) : new Error(problems.join("; "));
+  if (!done) throw why ? new Failure(why.reason, problems.join("; ")) : new Error(problems.join("; "));
   const { changes, summary, model } = done;
   if (changes.length === 0) return { changes, summary, model, proof: "no-test" };
 
@@ -244,24 +252,25 @@ async function checked(vm: Sandbox, repo: Repo, model: string, ask: string, resu
 /** Un turno del modelo. Si está saturado, espera y retoma la misma sesión. Devuelve su resumen. */
 async function turn(vm: Sandbox, model: string, ask: string, resume: boolean): Promise<string> {
   for (let waits = 0; ; ) {
-    const command = `opencode run ${resume ? "--continue " : ""}--format json -m ${q(model)} "$(echo "$PROMPT" | base64 -d)"`;
-    const run = await vm.exec(`bash -c ${q(agentScript(DIR, command, config.agentSeconds))}`, config.agentSeconds + 20, { PROMPT: b64(ask) });
+    const script = agentScript(DIR, command(model, resume), config.agentSeconds, limitPattern(model), stallSeconds(model));
+    const run = await vm.exec(`bash -c ${q(script)}`, config.agentSeconds + 20, { PROMPT: b64(ask) });
     // La conexión con la VM se cortó: el modelo no falló, y puede seguir corriendo allá.
     const dropped = run.code !== 0 && /error (decoding response body|sending request)|connection (reset|closed)|BadRecordMac/i.test(run.stderr);
-    if (dropped) await vm.exec("pkill -f '[o]pencode run'; true", 30);
-    if (run.code === BUSY || dropped) {
-      if (++waits > MAX_WAITS) throw new Failure("the model is overloaded right now", "sigue saturado");
+    if (dropped) await vm.exec("pkill -f '[o]pencode run|[c]laude -p'; true", 30);
+    const { summary, error, limited, busy, resetsAt } = readReply(run.stdout);
+    if (run.code === BUSY || busy || dropped) {
+      if (++waits > MAX_WAITS) throw new Failure("the model is overloaded right now", "sigue saturado", true);
       await Bun.sleep(waitMs * waits);
       if (waits === 1) ask = `Continue this task where you left off:\n\n${ask}`;
       resume = true;
       continue;
     }
-    if (run.code === LIMIT) {
-      resting.set(model, Date.now() + 60 * 60_000);
-      throw new Failure("the free model has no quota left for now", "se acabó su cupo gratis");
+    if (run.code === LIMIT || limited) {
+      // Un plan dice cuándo vuelve. Los créditos no: se prueba cada hora, y así se usan apenas se renuevan.
+      resting.set(model, Math.max(resetsAt ?? 0, Date.now() + 60 * 60_000));
+      throw new Failure("the model has no quota left for now", "se acabó su cupo", true);
     }
     if (run.code === 124 || run.code === STALLED) throw new Failure("the model ran out of time", `se acabó el tiempo (${run.code})`);
-    const { summary, error } = readEvents(run.stdout);
     if (run.code !== 0 || error) throw new Error(`el agente terminó mal (${run.code}): ${error ?? run.stderr.slice(-300)}`);
     return summary;
   }

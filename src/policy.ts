@@ -88,7 +88,8 @@ export function visibleText(body: string): string {
 
 /** Un fallo que se puede contar en el issue: `message` va al log, porque puede traer salida de la VM. */
 export class Failure extends Error {
-  constructor(readonly reason: string, message: string) {
+  /** `outside`: no fue el modelo, sino su cupo o su servicio. Con otra cuenta el mismo modelo sí puede. */
+  constructor(readonly reason: string, message: string, readonly outside = false) {
     super(message);
   }
 }

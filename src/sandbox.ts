@@ -33,8 +33,8 @@ export class Sandbox implements AsyncDisposable {
     return r.stdout;
   }
 
-  async lock(host: string, keyed: boolean) {
-    await this.vm.close(host, keyed);
+  async lock(host: string, secret?: string) {
+    await this.vm.close(host, secret);
     const leak = await this.exec("curl -s -m 5 -o /dev/null https://github.com", 20);
     if (leak.code === 0) throw new Error("la VM todavía tiene salida a internet");
     // Sin curl el control de arriba no diría nada.

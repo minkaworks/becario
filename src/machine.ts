@@ -5,8 +5,8 @@ export type Out = { stdout: string; stderr: string; code: number };
 /** Una máquina desechable. Se borra siempre, también si algo falla. */
 export interface Machine {
   exec(script: string, seconds: number, env?: Record<string, string>): Promise<Out>;
-  /** Desde aquí solo se habla con `host`. `keyed`: el proveedor pide llave, y la VM recibe una falsa que se cambia por la real afuera. */
-  close(host: string, keyed: boolean): Promise<void>;
+  /** Desde aquí solo se habla con `host`. `secret`: la variable de la llave que pide; la VM recibe una falsa que se cambia por la real afuera, y pierde la anterior. */
+  close(host: string, secret?: string): Promise<void>;
   remove(): Promise<void>;
 }
 

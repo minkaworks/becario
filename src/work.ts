@@ -1,0 +1,308 @@
+/// <reference path="./text.d.ts" />
+import { agentScript, BUSY, criticPrompt, fixPrompt, LIMIT, opencodeConfig, prompt, readEvents, repairPrompt, reproducePrompt, reviewPrompt, STALLED } from "./agent.ts";
+import { config } from "./config.ts";
+import type { GitHub, Issue } from "./github.ts";
+import { type Change, codeBlock, Failure, onlyFailures, parseChanges, rejection, safeText } from "./policy.ts";
+import { Progress, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
+import type { Repo } from "./repos.ts";
+import type { Job } from "./store.ts";
+import { Sandbox } from "./sandbox.ts";
+import collector from "../vm/cambios.mjs.txt" with { type: "text" };
+
+const b64 = (s: string) => Buffer.from(s).toString("base64");
+const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+const DIR = "/root/work/repo";
+/** El árbol tras el `setup`: lo que cambie una instalación no es obra del modelo. */
+const BASE = "becario-base";
+const FIXED = "becario-fixed";
+/** OpenCode trae Bun adentro: el recolector corre también en imágenes sin Node. */
+const NODE = "BUN_BE_BUN=1 opencode";
+/** La suite puede tener varias líneas: corre como un script aparte que corta en el primer error. */
+const suite = (repo: Repo) => `bash -ec ${q(repo.test)}`;
+
+/** "gone": quitaron la etiqueta antes de empezar, o la lista de GitHub venía atrasada y ya se atendió. */
+export async function run(gh: GitHub, repo: Repo, job: Job): Promise<string> {
+  if (!job.mention && !(await gh.wanted(job.number, config.label))) return "gone";
+  return job.pull ? handleReview(gh, repo, job) : handleIssue(gh, repo, job);
+}
+
+const why = (e: unknown) => (e instanceof Failure ? e.reason : "something went wrong on my side");
+const again = () => `add the \`${config.label}\` label or mention @\u200b${config.name}`;
+
+async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Promise<string> {
+  const { issue, approval, otherPull } = await gh.read(number, config.label, mention);
+  const open = await gh.pullFor(number);
+  const no = rejection(approval) ?? (open ? `I already have an open pull request for this: ${open}. Leave your remarks there, or close it first` : null)
+    // Quien ya hizo el trabajo va primero. Quien mantiene el repo puede decidir otra cosa.
+    ?? (otherPull && !/\banyway\b/i.test(mention?.text ?? "") ? `someone already has an open pull request for this: ${otherPull}. If you want mine too, mention me with the word "anyway"` : null);
+  if (no) {
+    // Una mención en un PR o issue ajeno se contesta, pero no se le cambian las etiquetas.
+    if (!mention) await gh.setState(number, config.label, "rejected");
+    await gh.comment(number, `I did not start: ${no}. To try again, someone with write access can ${again()}.\n\n${footer()}`);
+    console.log(`${repo.repo}#${number} rechazado: ${no}`);
+    return "rejected";
+  }
+  await gh.setState(number, config.label, "working");
+  // Un paso apagado no se anuncia: el comentario diría que pasó.
+  const progress = await Progress.start(gh, number, footer(), config.phases.review ? STEPS : { ...STEPS, review: undefined });
+  let end = "failed";
+  try {
+    const base = await gh.base();
+    const r = await solve(repo, number, { issue }, base.sha, (s) => progress.at(s), (output) => progress.found(codeBlock(onlyFailures(output), 1000)));
+    if (r.changes.length === 0) {
+      await progress.end(true, `I looked into this and did not change anything.\n\n${safeText(r.summary)}`);
+      end = "no-change";
+      return end;
+    }
+    // Cerrar el issue o quitarle la etiqueta mientras trabaja es la forma de pararlo.
+    if (!(await gh.wanted(number, `${config.label}-working`))) {
+      end = "stopped";
+      await progress.end(false, "I stopped because the issue was closed or its label was removed. Nothing was published.");
+      return end;
+    }
+    await progress.at("publish");
+    const branch = `becario/issue-${number}-${Date.now().toString(36)}`;
+    const url = await gh.openPull(base, branch, r.changes, pullTitle(issue.title, r.summary), pullBody(number, r));
+    end = "done";
+    await progress.end(true, `I opened a draft pull request: ${url}`);
+    console.log(`${repo.repo}#${number} -> ${url}`);
+  } catch (e) {
+    console.error(`${repo.repo}#${number} falló:`, e instanceof Error ? e.message : e);
+    // El detalle puede traer salida de la VM: se queda en el log.
+    await progress.end(false, `I could not finish: ${why(e)}. Nothing was published. To try again, ${again()}.`);
+  } finally {
+    await gh.setState(number, config.label, end);
+  }
+  return end;
+}
+
+/** Atiende en su propio PR lo que pidió la revisión. Se aprueba igual que un issue: con la etiqueta. */
+async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job): Promise<string> {
+  const pr = await gh.review(number, config.label, mention);
+  const no = !pr.ours ? "this pull request is not mine"
+    : rejection(pr.approval) ?? (pr.remarks.length === 0 ? "I found no review remarks from someone with write access since my last commit" : null);
+  if (no) {
+    // Una mención en un PR o issue ajeno se contesta, pero no se le cambian las etiquetas.
+    if (!mention) await gh.setState(number, config.label, "rejected");
+    await gh.comment(number, `I did not start: ${no}. Leave your remarks first, then ${again()}.\n\n${footer()}`);
+    return "rejected";
+  }
+  await gh.setState(number, config.label, "working");
+  const progress = await Progress.start(gh, number, footer(), REVIEW_STEPS);
+  let end = "failed";
+  try {
+    const r = await solve(repo, number, { ask: reviewPrompt(safeText(pr.title, 100), pr.remarks, repo.test) }, pr.sha, (s) => progress.at(s));
+    if (r.changes.length === 0) {
+      end = "no-change";
+      await progress.end(true, `I did not change anything.\n\n${safeText(r.summary)}`);
+    } else if (!(await gh.wanted(number, `${config.label}-working`))) {
+      end = "stopped";
+      await progress.end(false, "I stopped because the pull request was closed or its label was removed. Nothing was published.");
+    } else {
+      await progress.at("publish");
+      await gh.push(pr.branch, pr.sha, r.changes, "Address review remarks");
+      end = "done";
+      await progress.end(true, `I pushed a commit. The suite passes with it.\n\n${safeText(r.summary)}`);
+    }
+  } catch (e) {
+    console.error(`${repo.repo}#${number} (revisión) falló:`, e instanceof Error ? e.message : e);
+    await progress.end(false, `I could not finish: ${why(e)}. Nothing was published. To try again, ${again()}.`);
+  } finally {
+    await gh.setState(number, config.label, end);
+  }
+  return end;
+}
+
+/** Al arrancar: lo que quedó a medias por un reinicio se marca como fallido, no se repite solo. */
+export async function recover(gh: GitHub, repo: Repo) {
+  const label = `${config.label}-working`;
+  for (const { number, pull } of await gh.labeled(label)) {
+    const url = pull ? null : await gh.pullFor(number);
+    await gh.setState(number, config.label, url ? "done" : "failed");
+    if (url) continue;
+    await gh.comment(number, `I was restarted while working on this, and it may be incomplete. To try again, ${again()}.\n\n${footer()}`);
+    console.log(`${repo.repo}#${number} quedó a medias; marcado como fallido`);
+  }
+}
+
+type Solution = { changes: Change[]; summary: string; model: string; proof: "fails-before" | "passes-before" | "no-test" };
+/** Un issue pasa por todas las fases; un pedido suelto, como atender una revisión, es una sola. */
+export type Task = { issue: Issue } | { ask: string };
+
+export async function solve(repo: Repo, number: number, task: Task, sha: string, report: (step: Step) => Promise<void>, reproduced: (output: string) => Promise<void> = async () => {}): Promise<Solution> {
+  await using vm = await Sandbox.create(`${config.name}-${number}`, repo.image);
+  // Con internet, pero sin haber leído el issue y sin ninguna llave.
+  await prepare(vm, `set -e
+    mkdir -p /root/work /root/.config/opencode
+    echo "$CONFIG" | base64 -d > /root/.config/opencode/opencode.json
+    echo "$COLLECTOR" | base64 -d > /root/cambios.mjs
+    git clone -q https://github.com/${repo.repo}.git ${DIR} && cd ${DIR} && git checkout -q ${sha}
+    ${repo.setup}
+    cd ${DIR} && git add -A && git update-ref refs/tags/${BASE} $(git write-tree)`, 420, { CONFIG: b64(opencodeConfig(config.models)), COLLECTOR: b64(collector) });
+  const problems: string[] = [];
+  let reason: string | null = null;
+  let done: Fix | null = null;
+  const awake = config.models.filter((m) => (resting.get(m) ?? 0) < Date.now());
+  for (const model of awake.length ? awake : config.models) {
+    const keyed = model.startsWith("openrouter/");
+    try {
+      await vm.lock(keyed ? "openrouter.ai" : "opencode.ai", keyed);
+      await report("agent");
+      done = await attempt(vm, repo, task, model, report, reproduced);
+      break;
+    } catch (e) {
+      // El primer modelo es el principal: su motivo dice más que el del respaldo.
+      if (e instanceof Failure) reason ??= e.reason;
+      problems.push(`${model}: ${e instanceof Error ? e.message : e}`);
+      console.error(`${repo.repo}#${number} con ${model}:`, e instanceof Error ? e.message : e);
+      await vm.must("dejar el repo como estaba", `cd ${DIR} && git read-tree --reset -u ${BASE} && git clean -fdq`, 60);
+    }
+  }
+  if (!done) throw reason ? new Failure(reason, problems.join("; ")) : new Error(problems.join("; "));
+  const { changes, summary, model } = done;
+  if (changes.length === 0) return { changes, summary, model, proof: "no-test" };
+
+  // Quita el arreglo y deja las pruebas: si siguen pasando, no demuestran nada.
+  const isTest = new RegExp(repo.testFiles);
+  const fix = changes.filter((c) => !isTest.test(c.path));
+  if (fix.length === changes.length) return { changes, summary, model, proof: "no-test" };
+  const undo = fix.map((c) => `git checkout -q ${BASE} -- ${q(c.path)} 2>/dev/null || rm -f ${q(c.path)}`).join("\n");
+  const before = await vm.exec(`cd ${DIR}\n${undo}\n${suite(repo)}`, 400);
+  return { changes, summary, model, proof: before.code === 0 ? "passes-before" : "fails-before" };
+}
+
+async function prepare(vm: Sandbox, script: string, seconds: number, env: Record<string, string>) {
+  const r = await vm.exec(script, seconds, env);
+  if (r.code !== 0) throw new Failure("the repository did not install in a clean sandbox; check its `setup` command", `preparar el repo falló (${r.code}): ${(r.stderr || r.stdout).slice(-400)}`);
+}
+
+const MAX_WAITS = 4;
+let waitMs = 30_000;
+export const setWaitMs = (ms: number) => void (waitMs = ms);
+/** Modelos sin cupo, hasta cuándo no insistir con ellos. */
+const resting = new Map<string, number>();
+export const forget = () => resting.clear();
+
+type Fix = { changes: Change[]; summary: string; model: string };
+
+async function attempt(vm: Sandbox, repo: Repo, task: Task, model: string, report: (step: Step) => Promise<void>, reproduced: (output: string) => Promise<void>): Promise<Fix> {
+  let ask = "issue" in task ? prompt(task.issue, repo.test) : task.ask;
+  let resume = false;
+  if ("issue" in task && config.phases.reproduce) {
+    const said = await turn(vm, model, reproducePrompt(task.issue, repo.test), false);
+    // Si tocó algo prohibido, la fase siguiente se lo dice.
+    const changes = await collect(vm).catch(() => null);
+    if (changes?.length === 0) return { changes, summary: said, model };
+    const test = await vm.exec(`cd ${DIR} && ${suite(repo)}`, 400);
+    const isTest = new RegExp(repo.testFiles);
+    const found = test.code !== 0 && changes !== null && changes.every((c) => isTest.test(c.path));
+    if (found) await reproduced(test.stdout.trim() || test.stderr);
+    ask = fixPrompt(repo.test, found);
+    resume = true;
+  }
+
+  const fix = await checked(vm, repo, model, ask, resume, report);
+  if (!("issue" in task) || !config.phases.review || fix.changes.length === 0) return fix;
+
+  // El revisor solo puede mejorar: si falla, se cae o rompe la suite, queda el arreglo que ya pasaba.
+  await report("review");
+  await vm.must("guardar el arreglo", `cd ${DIR} && git add -A && git update-ref refs/tags/${FIXED} $(git write-tree)`, 60);
+  try {
+    const better = await checked(vm, repo, model, criticPrompt(task.issue, repo.test), false, async () => {});
+    if (better.changes.length > 0) return better;
+  } catch (e) {
+    console.error("el revisor no terminó; queda el arreglo original:", e instanceof Error ? e.message : e);
+  }
+  await vm.must("volver al arreglo", `cd ${DIR} && git add -A && git read-tree --reset -u ${FIXED} && git clean -fdq`, 60);
+  return fix;
+}
+
+const collect = async (vm: Sandbox) => parseChanges(await vm.must("leer los cambios", `cd ${DIR} && ${NODE} /root/cambios.mjs ${BASE}`, 60));
+
+/** Pide un cambio y lo comprueba, con un segundo turno si no pasa la suite o toca algo prohibido. */
+async function checked(vm: Sandbox, repo: Repo, model: string, ask: string, resume: boolean, report: (step: Step) => Promise<void>): Promise<Fix> {
+  for (let left = 1; ; left--) {
+    const summary = await turn(vm, model, ask, resume);
+    let problem: string;
+    try {
+      const changes = await collect(vm);
+      if (changes.length === 0) return { changes, summary, model };
+      await report("verify");
+      const r = await vm.exec(`cd ${DIR} && ${suite(repo)}`, 400);
+      if (r.code === 0) return { changes, summary, model };
+      problem = `${r.stdout}\n${r.stderr}`.trim() || `exit code ${r.code}`;
+    } catch (e) {
+      problem = e instanceof Error ? e.message : String(e);
+    }
+    if (left === 0) throw new Failure("my change did not pass the checks", `el arreglo no pasó la verificación: ${problem.slice(-400)}`);
+    ask = repairPrompt(problem, repo.test);
+    resume = true;
+    await report("agent");
+  }
+}
+
+/** Un turno del modelo. Si está saturado, espera y retoma la misma sesión. Devuelve su resumen. */
+async function turn(vm: Sandbox, model: string, ask: string, resume: boolean): Promise<string> {
+  for (let waits = 0; ; ) {
+    const command = `opencode run ${resume ? "--continue " : ""}--format json -m ${q(model)} "$(echo "$PROMPT" | base64 -d)"`;
+    const run = await vm.exec(`bash -c ${q(agentScript(DIR, command, config.agentSeconds))}`, config.agentSeconds + 20, { PROMPT: b64(ask) });
+    // La conexión con la VM se cortó: el modelo no falló, y puede seguir corriendo allá.
+    const dropped = run.code !== 0 && /error (decoding response body|sending request)|connection (reset|closed)|BadRecordMac/i.test(run.stderr);
+    if (dropped) await vm.exec("pkill -f '[o]pencode run'; true", 30);
+    if (run.code === BUSY || dropped) {
+      if (++waits > MAX_WAITS) throw new Failure("the model is overloaded right now", "sigue saturado");
+      await Bun.sleep(waitMs * waits);
+      if (waits === 1) ask = `Continue this task where you left off:\n\n${ask}`;
+      resume = true;
+      continue;
+    }
+    if (run.code === LIMIT) {
+      resting.set(model, Date.now() + 60 * 60_000);
+      throw new Failure("the free model has no quota left for now", "se acabó su cupo gratis");
+    }
+    if (run.code === 124 || run.code === STALLED) throw new Failure("the model ran out of time", `se acabó el tiempo (${run.code})`);
+    const { summary, error } = readEvents(run.stdout);
+    if (run.code !== 0 || error) throw new Error(`el agente terminó mal (${run.code}): ${error ?? run.stderr.slice(-300)}`);
+    return summary;
+  }
+}
+
+const PROOF = {
+  "fails-before": "The new test fails without the fix and passes with it.",
+  "passes-before": "⚠️ The new test also passes without the fix, so it does not prove it.",
+  "no-test": "⚠️ No test was added.",
+};
+
+/** Una vez por pedido: ya se le puso 👀 y el silencio parecería una falla. */
+export const limitNote = () => `I reached my limit of ${config.maxPerDay} jobs for today. This one stays in the queue and I will start it after midnight UTC.\n\n${footer()}`;
+
+const footer = (model = config.models[0]) => `<sub>${config.name} · ${model} · a person must review this before merging</sub>`;
+
+type Parts = Partial<Record<"title" | "wrong" | "changes" | "untested", string>>;
+
+/** Lee las casillas del resumen del modelo. Una que falte se omite. */
+export function parts(summary: string): Parts {
+  const out: Parts = {};
+  const re = /^[#*\s]*(TITLE|WRONG|CHANGES|UNTESTED)[*\s]*:[*]*[ \t]*/gm;
+  const found = [...summary.matchAll(re)];
+  found.forEach((m, i) => {
+    const text = summary.slice(m.index + m[0].length, found[i + 1]?.index).trim();
+    if (text) out[m[1]!.toLowerCase() as keyof Parts] = text;
+  });
+  return out;
+}
+
+export function pullTitle(issue: string, summary: string): string {
+  const title = parts(summary).title?.split("\n")[0]!.replace(/\.$/, "");
+  return safeText(title || issue.replace(/^\s*\[?bug\]?\s*:\s*/i, "Fix: "), 80);
+}
+
+export function pullBody(number: number, r: Solution): string {
+  const p = parts(r.summary);
+  // Los títulos los pone el bot: uno del modelo rompería la plantilla.
+  const text = (s: string, max: number) => safeText(s.replace(/^#+\s*/gm, ""), max);
+  const section = (title: string, body?: string) => (body ? [`## ${title}\n${text(body, 700)}`] : []);
+  const told = p.wrong || p.changes ? [...section("What was wrong", p.wrong), ...section("What changes", p.changes)] : [text(r.summary, 900)];
+  const doubt = p.untested && !/^none\b/i.test(p.untested) ? p.untested : undefined;
+  return [`Fixes #${number}`, ...told, ...section("Not tested", doubt), `## Tests\nThe full suite passes in a clean sandbox. ${PROOF[r.proof]}`, footer(r.model)].join("\n\n");
+}

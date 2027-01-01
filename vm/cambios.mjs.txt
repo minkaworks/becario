@@ -1,0 +1,18 @@
+// Corre en la VM: imprime en JSON los archivos que cambiaron respecto de la base.
+import { execFileSync } from "node:child_process";
+import { lstatSync, readFileSync } from "node:fs";
+const git = (...a) => execFileSync("git", a, { encoding: "utf8", maxBuffer: 1 << 26 });
+git("add", "-A");
+const base = process.argv[2];
+const out = git("diff", "--cached", "--raw", "--no-renames", "--abbrev=40", "-z", base).split("\0");
+const list = [];
+for (let i = 0; i + 1 < out.length; i += 2) {
+  const [oldMode, newMode] = out[i].slice(1).split(" ");
+  const path = out[i + 1];
+  const gone = newMode === "000000";
+  const plain = !gone && lstatSync(path).isFile();
+  let content = null;
+  if (plain) content = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
+  list.push({ path, mode: gone ? oldMode : newMode, content });
+}
+process.stdout.write(JSON.stringify(list));

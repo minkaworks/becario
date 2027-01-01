@@ -1,0 +1,19 @@
+{
+  "name": "becario",
+  "version": "0.1.0",
+  "description": "Self-hosted bot that reproduces and fixes approved GitHub issues in disposable microVMs, with free models.",
+  "license": "MIT",
+  "repository": "github:minkaworks/becario",
+  "type": "module",
+  "bin": { "becario": "src/main.ts" },
+  "exports": "./src/index.ts",
+  "files": ["src", "vm"],
+  "engines": { "bun": ">=1.4.5" },
+  "scripts": {
+    "start": "bun src/main.ts",
+    "once": "bun src/main.ts once",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": { "@types/bun": "1.3.5", "typescript": "5.9.3" }
+}

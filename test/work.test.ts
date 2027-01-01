@@ -509,7 +509,8 @@ test("el código privado nunca llega a un modelo gratis, ni con Claude sin cupo"
     expect(await runPrivate()).toBe("failed");
     // Con las dos cuentas descansando, se insiste con ellas: no se cae al gratis.
     issue.labels = ["becario"];
-    await runPrivate();
+    plan({ agent: [broke, spent, { say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+    expect(await runPrivate()).toBe("failed");
     expect(new Set(keys())).toEqual(new Set(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]));
   }
 }));

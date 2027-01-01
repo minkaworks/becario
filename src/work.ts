@@ -1,10 +1,10 @@
 /// <reference path="./text.d.ts" />
-import { agentScript, BUSY, criticPrompt, fixPrompt, LIMIT, opencodeConfig, prompt, repairPrompt, reproducePrompt, reviewPrompt, STALLED } from "./agent.ts";
+import { agentScript, BUSY, ciPrompt, criticPrompt, fixPrompt, LIMIT, opencodeConfig, prompt, repairPrompt, reproducePrompt, reviewPrompt, STALLED } from "./agent.ts";
 import { config } from "./config.ts";
-import type { GitHub, Issue, Lease } from "./github.ts";
+import { ASKED, type GitHub, type Issue, type Lease } from "./github.ts";
 import { command, install, limitPattern, privateModels, readReply, source, split, stallSeconds } from "./models.ts";
 import { type Change, codeBlock, Failure, onlyFailures, parseChanges, rejection, safeText } from "./policy.ts";
-import { Progress, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
+import { Progress, RED_STEPS, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
 import type { Repo } from "./repos.ts";
 import type { Job } from "./store.ts";
 import { Sandbox } from "./sandbox.ts";
@@ -23,6 +23,7 @@ const suite = (repo: Repo) => `bash -ec ${q(repo.test)}`;
 
 /** "gone": quitaron la etiqueta antes de empezar, o la lista de GitHub venía atrasada y ya se atendió. */
 export async function run(gh: GitHub, repo: Repo, job: Job): Promise<string> {
+  if (job.ci) return handleRed(gh, repo, job.number, job.ci);
   if (!job.mention && !(await gh.wanted(job.number, config.label))) return "gone";
   return job.pull ? handleReview(gh, repo, job) : handleIssue(gh, repo, job);
 }
@@ -33,7 +34,7 @@ const again = () => `add the \`${config.label}\` label or mention @\u200b${confi
 const NO_PRIVATE = "this repository is private, and I only send private code to Claude. Whoever runs me must set `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`";
 
 async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Promise<string> {
-  const { issue, approval, otherPull } = await gh.read(number, config.label, mention);
+  const { issue, approval, otherPull } = await gh.read(number, config.label, mention, config.name);
   const open = await gh.pullFor(number);
   const clone = await gh.privateClone();
   const no = rejection(approval) ?? (clone && privateModels(config.models).length === 0 ? NO_PRIVATE : null) ?? (open ? `I already have an open pull request for this: ${open}. Leave your remarks there, or close it first` : null)
@@ -53,6 +54,12 @@ async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job): Pr
   try {
     const base = await gh.base();
     const r = await solve(repo, number, { issue }, base.sha, (s) => progress.at(s), (output) => progress.found(codeBlock(onlyFailures(output), 1000)), clone);
+    const ask = r.changes.length === 0 && questions(r.summary);
+    if (ask) {
+      await progress.end(true, `${ASKED}\n\n${safeText(ask)}\n\nAnswer in a comment that mentions @\u200b${config.name}, and I will continue.`);
+      end = "question";
+      return end;
+    }
     if (r.changes.length === 0) {
       await progress.end(true, `I looked into this and did not change anything.\n\n${safeText(r.summary)}`);
       end = "no-change";
@@ -113,6 +120,47 @@ async function handleReview(gh: GitHub, repo: Repo, { number, mention }: Job): P
   } catch (e) {
     console.error(`${repo.repo}#${number} (revisión) falló:`, e instanceof Error ? e.message : e);
     await progress.end(false, `I could not finish: ${why(e)}. Nothing was published. To try again, ${again()}.`);
+  } finally {
+    await gh.setState(number, config.label, end);
+  }
+  return end;
+}
+
+/** Su PR tiene el CI en rojo. Si la rama principal falla igual, no es su culpa y no gasta ni un turno. */
+async function handleRed(gh: GitHub, repo: Repo, number: number, sha: string): Promise<string> {
+  const pr = (await gh.ownPulls()).find((p) => p.number === number);
+  const failed = pr?.sha === sha ? await gh.failures(sha) : null;
+  if (!pr || !failed || failed === "unreadable" || failed.length === 0) return "gone";
+  const clone = await gh.privateClone();
+  if (clone && privateModels(config.models).length === 0) return "gone";
+  const main = await gh.failures((await gh.base()).sha);
+  const broken = new Set(Array.isArray(main) ? main.map((c) => c.name) : []);
+  const mine = failed.filter((c) => !broken.has(c.name));
+  if (mine.length === 0) {
+    await gh.comment(number, `CI fails here, but the same checks also fail on the main branch, so I did not change anything.\n\n${footer()}`);
+    return "rejected";
+  }
+  const logs = await Promise.all(mine.slice(0, 4).map(async (c) => ({ name: safeText(c.name, 80), log: await gh.log(c) })));
+  await gh.setState(number, config.label, "working");
+  const progress = await Progress.start(gh, number, footer(), RED_STEPS);
+  let end = "failed";
+  try {
+    const r = await solve(repo, number, { ask: ciPrompt(safeText(pr.title, 100), logs, repo.test) }, sha, (s) => progress.at(s), undefined, clone);
+    if (r.changes.length === 0) {
+      end = "no-change";
+      await progress.end(true, `CI failed, and I did not change anything.\n\n${safeText(r.summary)}`);
+    } else if (!(await gh.wanted(number, `${config.label}-working`))) {
+      end = "stopped";
+      await progress.end(false, "I stopped because the pull request was closed or its label was removed. Nothing was published.");
+    } else {
+      await progress.at("publish");
+      await gh.push(pr.branch, sha, r.changes, "Fix CI");
+      end = "done";
+      await progress.end(true, `CI failed, and I pushed a commit to fix it.\n\n${safeText(r.summary)}`);
+    }
+  } catch (e) {
+    console.error(`${repo.repo}#${number} (CI) falló:`, e instanceof Error ? e.message : e);
+    await progress.end(false, `CI failed, and I could not fix it: ${why(e)}. To try again, ${again()} with what you want changed.`);
   } finally {
     await gh.setState(number, config.label, end);
   }
@@ -325,6 +373,9 @@ export function parts(summary: string): Parts {
   });
   return out;
 }
+
+/** Las preguntas con que terminó el modelo, o null si no preguntó nada. */
+export const questions = (summary: string) => summary.match(/^[#*\s]*QUESTIONS[*\s]*:[*]*\s*([\s\S]+)$/m)?.[1]!.trim() || null;
 
 export function pullTitle(issue: string, summary: string): string {
   const title = parts(summary).title?.split("\n")[0]!.replace(/\.$/, "");

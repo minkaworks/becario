@@ -14,7 +14,7 @@ const jobMs = (5 * config.models.length * config.agentSeconds + 60 * 60) * 1000;
 const health = new Health(10 * 60_000);
 const store = new Store(config.maxPerDay, config.stateFile);
 const clients = new Map<string, GitHub>();
-const client = (repo: string) => clients.get(repo) ?? clients.set(repo, new GitHub(repo, auth.token, auth.lease)).get(repo)!;
+const client = (repo: string) => clients.get(repo) ?? clients.set(repo, new GitHub(repo, auth.token, auth.lease, auth.checks)).get(repo)!;
 const watcher = new Watcher(auth, client, store, localRepos(config.reposFile));
 const message = (e: unknown) => (e instanceof Error ? e.message : e);
 

@@ -8,7 +8,7 @@ import { manifest, save, self, service } from "../src/setup.ts";
 test("la App pide lo mínimo y nace privada", () => {
   const m = manifest("mi-bot", 1);
   expect(m.public).toBe(false);
-  expect(m.default_permissions).toEqual({ contents: "write", issues: "write", pull_requests: "write", metadata: "read" });
+  expect(m.default_permissions).toEqual({ contents: "write", issues: "write", pull_requests: "write", metadata: "read", checks: "read", actions: "read" });
 });
 
 test("guarda la llave solo para su dueño y no pisa las opciones", () => {

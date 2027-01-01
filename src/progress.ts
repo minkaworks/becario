@@ -8,6 +8,7 @@ export const STEPS = {
   publish: "Opening a draft pull request",
 } as const;
 export const REVIEW_STEPS = { ...STEPS, agent: "Addressing the review", review: undefined, publish: "Pushing a commit" };
+export const RED_STEPS = { ...REVIEW_STEPS, agent: "Finding out why CI failed" };
 type Names = Partial<Record<Step, string>>;
 export type Step = keyof typeof STEPS;
 

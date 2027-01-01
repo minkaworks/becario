@@ -30,7 +30,7 @@ export async function start({ sandboxes = {}, defaults = {} }: Extension = {}, a
       const { self, service } = await import("./setup.ts");
       console.log(service(process.env.USER ?? "root", self(), process.env.PATH ?? ""));
     } else {
-      console.error("usage: run | once | init --name <bot-name> [--org <organization>] | doctor | service");
+      console.error("usage: run | once | init --name <bot-name> [--org <organization>] [--port <port>] | doctor | service");
       process.exit(2);
     }
   } catch (e) {

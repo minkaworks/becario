@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config } from "../src/config.ts";
 import { GitHub, setRetryMs } from "../src/github.ts";
-import { addSandboxes } from "../src/sandbox.ts";
+import { addSandboxes, orphans } from "../src/sandbox.ts";
 import { type Job, Store } from "../src/store.ts";
 import { asked, Watcher } from "../src/watch.ts";
 import { parseRepo } from "../src/repos.ts";
@@ -88,6 +88,20 @@ test("publica en borrador un arreglo que pasa, y borra la VM", async () => {
   expect(said()).not.toContain("second session");
   expect(issue.labels).toEqual(["becario-done"]);
   expect(vmLog().at(-1)).toEqual(["remove", "becario-7"]);
+});
+
+test("una VM que no se dejó borrar queda anotada para barrerla, y el PR sale igual", async () => {
+  const create = fake.create;
+  fake.create = async (name) => ({ ...(await create(name)), remove: async () => { throw new Error("proveedor caído"); } });
+  orphans.maybe = false;
+  try {
+    plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+    expect(await run()).toBe("done");
+    expect(orphans.maybe).toBe(true);
+  } finally {
+    fake.create = create;
+    orphans.maybe = false;
+  }
 });
 
 test("si no pasa la suite, el mismo modelo tiene un segundo turno con la salida", async () => {

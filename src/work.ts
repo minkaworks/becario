@@ -7,7 +7,7 @@ import { type Change, codeBlock, Failure, failureOf, parseChanges, rejection, sa
 import { Progress, RED_STEPS, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
 import type { Repo } from "./repos.ts";
 import type { Job } from "./store.ts";
-import { Sandbox } from "./sandbox.ts";
+import { Sandbox, vmName } from "./sandbox.ts";
 import collector from "../vm/cambios.mjs.txt" with { type: "text" };
 
 const b64 = (s: string) => Buffer.from(s).toString("base64");
@@ -40,7 +40,11 @@ async function settle(gh: GitHub, repo: string, number: number, end: string, kee
   await settleAll();
 }
 
-export async function settleAll() {
+/** De uno en uno: dos trabajos que acaban juntos escribirían dos veces la misma etiqueta. */
+let writing = Promise.resolve();
+export const settleAll = () => (writing = writing.then(writeAll));
+
+async function writeAll() {
   for (const [key, write] of unsettled) {
     try {
       await write();
@@ -228,7 +232,7 @@ export async function solve(repo: Repo, number: number, task: Task, sha: string,
   const tokens = config.registryTokens.get(repo.repo.toLowerCase());
   // Igual que las dependencias: en un repo público, el código privado podría salir.
   if (tokens && !clone) console.error(`${repo.repo}: es público, así que no usa BECARIO_REGISTRY_TOKENS`);
-  await using vm = await Sandbox.create(`${config.name}-${number}`, repo.image, clone ? tokens : undefined);
+  await using vm = await Sandbox.create(vmName(number), repo.image, clone ? tokens : undefined);
   // Con internet, pero sin haber leído el issue y sin ver ninguna llave.
   await prepare(vm, `set -e
     mkdir -p /root/work /root/.config/opencode
@@ -336,7 +340,11 @@ let waitMs = 30_000;
 export const setWaitMs = (ms: number) => void (waitMs = ms);
 /** Modelos sin cupo, hasta cuándo no insistir con ellos. */
 const resting = new Map<string, number>();
-export const forget = () => resting.clear();
+/** Como recién arrancado, para las pruebas. */
+export const forget = () => {
+  resting.clear();
+  writing = Promise.resolve();
+};
 
 type Fix = { changes: Change[]; summary: string; model: string };
 

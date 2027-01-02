@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { copyFileSync, mkdtempSync } from "node:fs";
+import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config } from "../src/config.ts";
@@ -371,13 +371,34 @@ test("el tope del día y la cola sobreviven a un reinicio", () => {
   const copy = join(dir, "cortado.json");
   copyFileSync(file, copy);
   expect(new Store(2, copy, () => now).jobs).toMatchObject([{ number: 7, cut: true }]);
-  s.began();
+  s.began(job);
   expect(open().jobs).toHaveLength(0);
   s.retry(job);
-  s.finish();
+  s.finish(job);
   expect(s.next()).toBeUndefined();
   now = new Date("2026-01-02T00:02:00Z");
   expect(s.next()).toMatchObject({ number: 7, tries: 1 });
+});
+
+test("con varios en curso, un reinicio solo repite los que no alcanzaron a empezar", () => {
+  const file = join(dir, "varios.json");
+  const [a, b, c] = [7, 8, 9].map((number) => ({ repo: "o/r", number, pull: false })) as [Job, Job, Job];
+  const s = new Store(5, file);
+  s.add([a, b, c, { ...a, repo: "o/otro" }]);
+  s.start(a);
+  s.start(b);
+  expect(s.busy("o/r", 7) && s.busy("o/r", 8)).toBe(true);
+  expect(s.next()).toMatchObject({ number: 9 });
+  s.began(a);
+  const cut = new Store(5, file).jobs;
+  expect(cut.filter((j) => j.cut)).toEqual([{ ...b, cut: true }]);
+  s.drop(c);
+  expect(s.next()).toBeUndefined(); // el otro 7 espera
+  s.finish(a);
+  expect(s.next()).toMatchObject({ repo: "o/otro", number: 7 });
+  // Así lo guardaba la versión que atendía uno solo.
+  writeFileSync(file, JSON.stringify({ starting: a, jobs: [] }));
+  expect(new Store(5, file).jobs).toEqual([{ ...a, cut: true }]);
 });
 
 test("una lista atrasada no repite un trabajo: sin la etiqueta no empieza", async () => {

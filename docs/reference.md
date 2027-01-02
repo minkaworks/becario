@@ -134,6 +134,7 @@ Set them in `~/.config/becario/env` or in the environment. The environment wins.
 | `BECARIO_CLAUDE_EFFORT` | `low` | How much Claude thinks: `low`, `medium`, `high`, `xhigh` or `max`. More effort takes longer and spends more |
 | `BECARIO_ALLOW_PAID` | off | `1` allows OpenRouter and OpenCode models that are not free |
 | `BECARIO_MAX_PER_DAY` | 5 | Jobs per day |
+| `BECARIO_MAX_PARALLEL` | 1 | Jobs at the same time, each in its own VM. Each one needs 2.5 GB of free memory |
 | `BECARIO_AGENT_SECONDS` | 900 | Longest turn of the model |
 | `BECARIO_REPRODUCE` | on | `0` asks for the test and the fix in one turn |
 | `BECARIO_FIX_CI` | on | `0` leaves its pull requests alone when CI fails. Needs read access to Checks and Actions in your GitHub App |
@@ -161,7 +162,7 @@ await start({ sandboxes: { cloud }, defaults: { BECARIO_SANDBOX: "cloud", BECARI
 ## Limits
 
 - Private repositories need a Claude key, or a gateway with `BECARIO_GATEWAY_PRIVATE=1`: private code never goes to free models. `setup` can download [private dependencies](#private-dependencies) and use [private package registries](#private-package-registries) if you allow them.
-- One issue at a time, in a VM with 2 GB of memory.
+- One issue at a time, in a VM with 2 GB of memory. `BECARIO_MAX_PARALLEL` allows more. Two with the same number never run together, even from different repositories.
 - Not tested yet: a real Claude plan token inside microsandbox, and Claude in microsandbox on a Mac. Claude with an API key was tested in microsandbox on Linux.
 - The model does not read HTML comments or invisible characters in the issue, because the person who approves it cannot see them. This is a filter, not a guarantee.
 - Code inside the VM can lie about its own tests. The pull request's CI and your review are the final check. That CI must not expose secrets to `becario/*` branches.

@@ -9,8 +9,8 @@ import { limitNote, recover, run, settleAll, settling } from "./work.ts";
 
 const vms = provider();
 const auth = authFrom();
-// Hasta cinco turnos por modelo (reproducir, arreglar y revisar, con reintentos), preparar, las corridas de la suite y margen.
-const jobMs = (5 * config.models.length * config.agentSeconds + 60 * 60) * 1000;
+// Hasta cinco turnos por modelo (reproducir, arreglar y revisar, con reintentos), cada uno con su corrida de la suite; preparar, y margen.
+const jobMs = (5 * config.models.length * (config.agentSeconds + config.testSeconds) + config.setupSeconds + 60 * 60) * 1000;
 const health = new Health(10 * 60_000);
 const store = new Store(config.maxPerDay, config.stateFile);
 const clients = new Map<string, GitHub>();

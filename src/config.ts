@@ -31,6 +31,9 @@ export const config = {
   /** Trabajos a la vez, cada uno en su VM. */
   maxParallel: num("BECARIO_MAX_PARALLEL", 1),
   agentSeconds: num("BECARIO_AGENT_SECONDS", 900),
+  /** El `setup` y cada corrida de la suite. Compilar un repo grande de Rust pasa de siete minutos. */
+  setupSeconds: num("BECARIO_SETUP_SECONDS", 420),
+  testSeconds: num("BECARIO_TEST_SECONDS", 400),
   pollSeconds: num("BECARIO_POLL_SECONDS", 10),
   listen: env.BECARIO_LISTEN ?? null,
   /** Lo pone systemd (StateDirectory). Sin él, la cola y el conteo viven en memoria. */

@@ -35,6 +35,7 @@ let hidden: unknown;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "becario-"));
   vm.log = [];
+  vm.limits = [];
   setRetryMs(1);
   config.phases = { reproduce: false, review: false };
   calls = [];
@@ -85,6 +86,8 @@ afterEach(() => {
 const plan = (p: Plan) => void (vm.plan = p);
 const run = (job: Partial<Job> = {}) => runJob(new GitHub("o/r", async () => "t"), repo, { repo: "o/r", number: 7, pull: false, ...job });
 const vmLog = () => vm.log;
+/** Cuántos segundos se dio a cada comando que lo contiene. */
+const limitsOf = (what: string) => vm.limits.filter((l) => l.script.includes(what) && !l.script.includes("PROMPT")).map((l) => l.seconds);
 const agentRuns = () => vmLog().map((a) => a.at(-1)!).filter((t) => t.includes("opencode run"));
 const opened = () => calls.find((c) => c.method === "POST" && c.path.endsWith("/pulls"))?.body;
 const said = () => calls.filter((c) => c.method === "PATCH").at(-1)!.body.body as string;
@@ -586,9 +589,12 @@ test("el setup baja solo los repos autorizados, con un permiso aparte que muere 
   const steps = () => vmLog().map((a) => a.at(-1)!);
   const at = (what: string) => steps().findIndex((s) => s.includes(what));
   config.privateDeps = parseDeps("O/R:o/lib");
+  const { setupSeconds } = config;
+  config.setupSeconds = 901;
   try {
     hidden = true;
     expect(await again()).toBe("done");
+    expect(limitsOf("INSTALA")).toEqual([901]);
     expect(asks).toEqual([undefined, ["o/lib"]]);
     const order = [at("git clone"), at("revoke SOLO-LECTURA"), at("INSTALA"), at("revoke DEPS"), at("claude -p")];
     expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -608,8 +614,38 @@ test("el setup baja solo los repos autorizados, con un permiso aparte que muere 
     expect(asks).toEqual([]);
   } finally {
     config.privateDeps = new Map();
+    config.setupSeconds = setupSeconds;
   }
 }));
+
+test("un paso que falla en medio del setup detiene el trabajo", async () => {
+  const setup = async (command: string) => {
+    vm.limits = [];
+    issue.labels = ["becario"];
+    plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+    await runJob(new GitHub("o/r", async () => "t"), { ...repo, setup: command }, { repo: "o/r", number: 7, pull: false });
+    const { script } = vm.limits.find((l) => l.script.includes("PRIMERO"))!;
+    const at = mkdtempSync(join(tmpdir(), "setup-"));
+    Bun.spawnSync(["git", "init", "-q", at]);
+    return Bun.spawnSync(["bash", "-c", script.replaceAll("/root/work/repo", at)], { stderr: "ignore" }).exitCode;
+  };
+  expect(await setup("echo PRIMERO && false && echo 'no llega'")).toBe(1);
+  expect(await setup("echo PRIMERO && cd / && export A='dos  palabras'")).toBe(0);
+});
+
+test("el dueño decide cuánto pueden tardar setup y test", async () => {
+  const { setupSeconds, testSeconds } = config;
+  Object.assign(config, { setupSeconds: 901, testSeconds: 701, phases: { reproduce: true, review: false } });
+  try {
+    plan({ agent: [{ say: "prueba" }, { say: "listo" }], changes: [[spec], [fix, spec]], suite: [1, 0, 1] });
+    expect(await runJob(new GitHub("o/r", async () => "t"), { ...repo, setup: "INSTALA" }, { repo: "o/r", number: 7, pull: false })).toBe("done");
+    expect(limitsOf("INSTALA")).toEqual([901]);
+    // Reproducir, verificar y comprobar que sin el arreglo falla.
+    expect(limitsOf("SUITE")).toEqual([701, 701, 701]);
+  } finally {
+    Object.assign(config, { setupSeconds, testSeconds });
+  }
+});
 
 test("las dependencias privadas van por repo, de la misma cuenta y bien escritas", () => {
   expect([...parseDeps("o/App:o/lib+o/ui, o/web:o/ui")]).toEqual([["o/app", ["o/lib", "o/ui"]], ["o/web", ["o/ui"]]]);

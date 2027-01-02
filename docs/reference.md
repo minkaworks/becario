@@ -136,6 +136,8 @@ Set them in `~/.config/becario/env` or in the environment. The environment wins.
 | `BECARIO_MAX_PER_DAY` | 5 | Jobs per day |
 | `BECARIO_MAX_PARALLEL` | 1 | Jobs at the same time, each in its own VM. Each one needs 2.5 GB of free memory |
 | `BECARIO_AGENT_SECONDS` | 900 | Longest turn of the model |
+| `BECARIO_SETUP_SECONDS` | 420 | Longest `setup`. Raise it for repositories that take long to compile |
+| `BECARIO_TEST_SECONDS` | 400 | Longest run of `test` |
 | `BECARIO_REPRODUCE` | on | `0` asks for the test and the fix in one turn |
 | `BECARIO_FIX_CI` | on | `0` leaves its pull requests alone when CI fails. Needs read access to Checks and Actions in your GitHub App |
 | `BECARIO_REVIEW` | off | `1` adds another session that tries to break the fix |

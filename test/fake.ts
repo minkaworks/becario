@@ -5,7 +5,7 @@ type Turn = { say?: string; fail?: number; err?: string; /** Lo que escribe el a
 export type Plan = { agent: Turn[]; changes: object[][]; suite: number[] };
 
 /** Un proveedor de mentira que anota cada llamada. Entra por el mismo sitio que uno de verdad. */
-export const vm = { log: [] as string[][], plan: { agent: [], changes: [], suite: [] } as Plan };
+export const vm = { log: [] as string[][], limits: [] as { script: string; seconds: number }[], plan: { agent: [], changes: [], suite: [] } as Plan };
 
 export const isAgent = (script: string) => /opencode run|claude -p/.test(script) && !script.startsWith("pkill");
 const next = <T>(list: T[]): T => (list.length > 1 ? list.shift()! : list[0]!);
@@ -32,7 +32,8 @@ export const fake: Provider = {
   async create(name, _image, tokens = []) {
     vm.log.push(["create", name, ...tokens.map((t) => `${t.name}@${t.host}`)]);
     return {
-      async exec(script, _seconds, env = {}) {
+      async exec(script, seconds, env = {}) {
+        vm.limits.push({ script, seconds });
         vm.log.push(["exec", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), script]);
         return answer(script);
       },

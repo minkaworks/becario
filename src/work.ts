@@ -316,9 +316,10 @@ function gitEnv(token: string, paths: string[]): Record<string, string> {
 
 /** Corre el `setup`. Si el dueño del bot autorizó otros repos privados, aquí sí hay un permiso vivo: solo lee esos, y muere al terminar. */
 async function setUp(vm: Sandbox, repo: Repo, clone: Access | null) {
+  // En su propio bash: suelto, `set -e` deja pasar un `a && b` en el que falla `a`.
   const script = `set -e
     cd ${DIR}
-    ${repo.setup}
+    bash -ec ${q(repo.setup)}
     cd ${DIR} && git add -A && git update-ref refs/tags/${BASE} $(git write-tree)`;
   const deps = config.privateDeps.get(repo.repo.toLowerCase());
   // En un repo público, el código privado podría salir en un PR o llegar a un modelo gratis.

@@ -618,6 +618,20 @@ test("el setup baja solo los repos autorizados, con un permiso aparte que muere 
   }
 }));
 
+test("un paso que falla en medio del setup detiene el trabajo", async () => {
+  const setup = async (command: string) => {
+    vm.limits = [];
+    plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+    await runJob(new GitHub("o/r", async () => "t"), { ...repo, setup: command }, { repo: "o/r", number: 7, pull: false });
+    const { script } = vm.limits.find((l) => l.script.includes("PRIMERO"))!;
+    const at = mkdtempSync(join(tmpdir(), "setup-"));
+    Bun.spawnSync(["git", "init", "-q", at]);
+    return Bun.spawnSync(["bash", "-c", script.replaceAll("/root/work/repo", at)], { stderr: "ignore" }).exitCode;
+  };
+  expect(await setup("echo PRIMERO && false && echo 'no llega'")).toBe(1);
+  expect(await setup("echo PRIMERO && cd / && export A='dos  palabras'")).toBe(0);
+});
+
 test("el dueño decide cuánto pueden tardar setup y test", async () => {
   const { setupSeconds, testSeconds } = config;
   Object.assign(config, { setupSeconds: 901, testSeconds: 701, phases: { reproduce: true, review: false } });

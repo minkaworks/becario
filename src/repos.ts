@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { Bound } from "./machine.ts";
 
 export const REPO_FILE = ".github/becario.yml";
 /** El nombre de antes: se sigue leyendo si no está el nuevo. */
@@ -45,6 +46,27 @@ export function parseDeps(text = ""): Map<string, string[]> {
     const other = deps.find((d) => owner(d) !== owner(repo));
     if (other) throw new Error(`BECARIO_PRIVATE_DEPS: ${other} and ${repo} must have the same owner`);
     out.set(repo.toLowerCase(), [...new Set([...(out.get(repo.toLowerCase()) ?? []), ...deps])]);
+  }
+  return out;
+}
+
+/** Nombres que ya usan el bot, sus motores o el sistema. */
+const TAKEN = /^(BECARIO|JR|GITHUB_APP|ANTHROPIC|CLAUDE|OPENROUTER|OPENCODE|MSB|GIT|LD)_|^(GITHUB_TOKEN|PATH|HOME|LANG|PROMPT|CONFIG|COLLECTOR)$/;
+
+/** `org/app:NODE_AUTH_TOKEN@npm.pkg.github.com+PIP_TOKEN@pypi.example.com`: con qué llave entra el `setup` de cada repo a un registro. También lo decide quien corre el bot. */
+export function parseRegistries(text = "", has: (name: string) => boolean = () => true): Map<string, Bound[]> {
+  const out = new Map<string, Bound[]>();
+  for (const entry of text.split(",").map((s) => s.trim()).filter(Boolean)) {
+    const [, repo, list] = entry.match(/^([\w-]+\/[\w.-]+)\s*:\s*(.+)$/) ?? [];
+    const tokens = (list ?? "").split("+").map((s) => s.trim().match(/^([A-Z][A-Z0-9_]*)@([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/));
+    if (!repo || tokens.some((t) => !t)) throw new Error(`BECARIO_REGISTRY_TOKENS: "${entry}" must look like org/app:NODE_AUTH_TOKEN@npm.pkg.github.com`);
+    const all = [...(out.get(repo.toLowerCase()) ?? []), ...tokens.map((t) => ({ name: t![1]!, host: t![2]! }))];
+    for (const { name } of all) {
+      if (TAKEN.test(name)) throw new Error(`BECARIO_REGISTRY_TOKENS: ${name} is reserved, use another name`);
+      if (all.filter((t) => t.name === name).length > 1) throw new Error(`BECARIO_REGISTRY_TOKENS: ${name} is twice in ${repo}`);
+      if (!has(name)) throw new Error(`${name} is missing, and BECARIO_REGISTRY_TOKENS names it`);
+    }
+    out.set(repo.toLowerCase(), all);
   }
   return out;
 }

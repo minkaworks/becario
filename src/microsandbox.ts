@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { availableParallelism, freemem } from "node:os";
-import { childEnv, type Machine, type Out, type Provider, runCommand } from "./machine.ts";
+import { type Bound, childEnv, type Machine, type Out, type Provider, runCommand } from "./machine.ts";
 
 // Fija: una versión nueva cambia el comportamiento del modelo y su formato de salida.
 const OPENCODE = "1.19.6";
@@ -11,7 +11,7 @@ const SIZE = ["-c", String(Math.min(4, availableParallelism())), "-m", "2G", "--
 function readSecret(name: string): string {
   const file = process.env[`${name}_FILE`];
   const value = process.env[name] || (file ? readFileSync(file, "utf8").trim() : "");
-  if (!value) throw new Error(`${name} is missing, and this model needs it`);
+  if (!value) throw new Error(`${name} is missing`);
   return value;
 }
 
@@ -32,14 +32,16 @@ const exec = (vm: string, script: string, seconds: number, env: Record<string, s
  * La red de una VM encendida no se puede cambiar: para cerrarla se copia el disco y se arranca otra con la red ya cerrada.
  */
 export const microsandbox: Provider = {
-  async create(name, image = IMAGE): Promise<Machine> {
+  bindsTokens: true,
+  async create(name, image = IMAGE, tokens: Bound[] = []): Promise<Machine> {
     let vm = name;
     let copies = 0;
     const remove = async () => {
       await cli(["rm", "--force", vm], 60);
       if (copies > 0) await cli(["snapshot", "rm", "--all", name], 60);
     };
-    await ok(["create", image, "--name", name, ...SIZE], 600);
+    const bound = tokens.length ? ["--tls-intercept", ...tokens.flatMap((t) => ["--secret", `${t.name}@${t.host}`])] : [];
+    await ok(["create", image, "--name", name, ...SIZE, ...bound], 600, Object.fromEntries(tokens.map((t) => [t.name, readSecret(t.name)])));
     const got = await exec(name, `set -e; for c in git curl; do command -v $c >/dev/null || { echo "la imagen no trae $c" >&2; exit 1; }; done
       curl -fsSL --retry 3 https://opencode.ai/install | VERSION=${OPENCODE} bash >/dev/null 2>&1; ln -sf /root/.opencode/bin/opencode /usr/local/bin/opencode; opencode --version`, 240);
     if (got.code !== 0) {

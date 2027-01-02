@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  packages: read
 jobs:
   real:
     # Always a GitHub runner: it has KVM, and it is thrown away afterwards. They are free for public repositories.
@@ -22,3 +23,5 @@ jobs:
           echo "$HOME/.microsandbox/bin" >> "$GITHUB_PATH"
       - run: msb --version && msb doctor
       - run: make real
+        env:
+          PACKAGES_TEST_TOKEN: ${{ github.token }}

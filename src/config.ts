@@ -1,5 +1,5 @@
-import { checkEffort, checkModel, defaultModels, useGateway } from "./models.ts";
-import { parseDeps } from "./repos.ts";
+import { checkEffort, checkModel, defaultModels, hasSecret, useGateway } from "./models.ts";
+import { parseDeps, parseRegistries } from "./repos.ts";
 
 const env = process.env;
 useGateway(env);
@@ -18,6 +18,7 @@ export const config = {
   /** Cuentas donde trabaja, además de la dueña de la App. La App puede ser pública: sin esto, un extraño la instala y usa tus VMs. */
   owners: list(env.BECARIO_OWNERS).map((o) => o.toLowerCase()),
   privateDeps: parseDeps(env.BECARIO_PRIVATE_DEPS),
+  registryTokens: parseRegistries(env.BECARIO_REGISTRY_TOKENS, (name) => hasSecret(env, name)),
   reposFile: env.BECARIO_REPOS_FILE ?? null,
   // En orden: si uno falla o se queda sin cupo, sigue el siguiente.
   models: (env.BECARIO_MODELS ? list(env.BECARIO_MODELS) : defaultModels(env)).map((m) => checkModel(m, env.BECARIO_ALLOW_PAID === "1")),

@@ -275,7 +275,7 @@ export async function solve(repo: Repo, number: number, task: Task, sha: string,
   const fix = changes.filter((c) => !isTest.test(c.path));
   if (fix.length === changes.length) return { changes, summary, model, proof: "no-test" };
   const undo = fix.map((c) => `git checkout -q ${BASE} -- ${q(c.path)} 2>/dev/null || rm -f ${q(c.path)}`).join("\n");
-  const before = await vm.exec(`cd ${DIR}\n${undo}\n${suite(repo)}`, 400);
+  const before = await vm.exec(`cd ${DIR}\n${undo}\n${suite(repo)}`, config.testSeconds);
   return { changes, summary, model, proof: before.code === 0 ? "passes-before" : "fails-before" };
 }
 
@@ -323,11 +323,11 @@ async function setUp(vm: Sandbox, repo: Repo, clone: Access | null) {
   const deps = config.privateDeps.get(repo.repo.toLowerCase());
   // En un repo público, el código privado podría salir en un PR o llegar a un modelo gratis.
   if (deps && !clone) console.error(`${repo.repo}: es público, así que no baja las dependencias de BECARIO_PRIVATE_DEPS`);
-  if (!deps || !clone) return prepare(vm, script, 420);
+  if (!deps || !clone) return prepare(vm, script, config.setupSeconds);
   const lease = await clone(deps).catch((e) => {
     throw new Failure("I could not get access to its private dependencies. Install my GitHub App in those repositories too", `permiso para ${deps.join(", ")}: ${e instanceof Error ? e.message : e}`);
   });
-  await withLease(lease, (token) => prepare(vm, script, 420, {
+  await withLease(lease, (token) => prepare(vm, script, config.setupSeconds, {
     // Git compara la ruta entera: con y sin `.git` son dos.
     ...gitEnv(token, deps.flatMap((d) => [d, `${d}.git`])),
     GOPRIVATE: deps.map((d) => `github.com/${d}`).join(","),
@@ -356,7 +356,7 @@ async function attempt(vm: Sandbox, repo: Repo, task: Task, model: string, repor
     // Si tocó algo prohibido, la fase siguiente se lo dice.
     const changes = await collect(vm).catch(() => null);
     if (changes?.length === 0) return { changes, summary: said, model };
-    const test = await vm.exec(`cd ${DIR} && ${suite(repo)}`, 400);
+    const test = await vm.exec(`cd ${DIR} && ${suite(repo)}`, config.testSeconds);
     const isTest = new RegExp(repo.testFiles);
     const found = test.code !== 0 && changes !== null && changes.every((c) => isTest.test(c.path));
     if (found) await reproduced(failureOf(test, MAX_FAILURE));
@@ -391,7 +391,7 @@ async function checked(vm: Sandbox, repo: Repo, model: string, ask: string, resu
       const changes = await collect(vm);
       if (changes.length === 0) return { changes, summary, model };
       await report("verify");
-      const r = await vm.exec(`cd ${DIR} && ${suite(repo)}`, 400);
+      const r = await vm.exec(`cd ${DIR} && ${suite(repo)}`, config.testSeconds);
       if (r.code === 0) return { changes, summary, model };
       problem = `${r.stdout}\n${r.stderr}`.trim() || `exit code ${r.code}`;
     } catch (e) {

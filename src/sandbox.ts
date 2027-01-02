@@ -1,6 +1,7 @@
 import { config } from "./config.ts";
 import type { Bound, Machine, Out, Provider } from "./machine.ts";
 import { microsandbox } from "./microsandbox.ts";
+import { hasSecret } from "./models.ts";
 
 const providers: Record<string, Provider> = { microsandbox };
 export const addSandboxes = (more: Record<string, Provider>) => void Object.assign(providers, more);
@@ -9,6 +10,9 @@ export function provider(): Provider {
   const found = Object.hasOwn(providers, config.sandbox) ? providers[config.sandbox] : undefined;
   if (!found) throw new Error(`BECARIO_SANDBOX must be ${Object.keys(providers).join(" or ")}`);
   if (config.registryTokens.size > 0 && !found.bindsTokens) throw new Error(`BECARIO_REGISTRY_TOKENS does not work with BECARIO_SANDBOX=${config.sandbox}`);
+  if (!found.keepsTokens)
+    for (const { name } of [...config.registryTokens.values()].flat())
+      if (!hasSecret(process.env, name)) throw new Error(`${name} is missing, and BECARIO_REGISTRY_TOKENS names it`);
   return found;
 }
 

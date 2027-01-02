@@ -18,6 +18,8 @@ export interface Provider {
   create(name: string, image?: string, tokens?: Bound[]): Promise<Machine>;
   /** Sabe cumplir lo que promete `Bound`. Sin esto, el bot no arranca con tokens de registros: nunca entra uno real a la VM. */
   bindsTokens?: true;
+  /** Guarda él las llaves de registros. Sin esto, tienen que estar en el entorno del bot. */
+  keepsTokens?: true;
   /** ¿Cabe otra máquina ahora? */
   hasRoom(): Promise<boolean>;
   /** Borra las que dejó una corrida cortada. `ours` dice si un nombre es de una VM de este bot: las demás no se tocan. */

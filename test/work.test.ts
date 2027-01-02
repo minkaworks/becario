@@ -8,7 +8,7 @@ import { ASKED, authFrom, GitHub, setRetryMs } from "../src/github.ts";
 import { addSandboxes, orphans } from "../src/sandbox.ts";
 import { type Job, Store } from "../src/store.ts";
 import { asked, Watcher } from "../src/watch.ts";
-import { parseRepo } from "../src/repos.ts";
+import { parseDeps, parseRepo } from "../src/repos.ts";
 import { forget, recover, run as runJob, settleAll, settling, setWaitMs } from "../src/work.ts";
 import { fake, type Plan, vm } from "./fake.ts";
 
@@ -546,6 +546,57 @@ test("sin poder revocar el permiso no corre nada del repo, y si el clonado falla
   }
 }));
 
+test("el setup baja solo los repos autorizados, con un permiso aparte que muere antes del modelo", () => withChain(async () => {
+  const asks: (string[] | undefined)[] = [];
+  let denied = false;
+  const gh = () => new GitHub("o/r", async () => "t", async (_repo, only) => {
+    if (only && denied) throw new Error("422");
+    asks.push(only);
+    const token = only ? "DEPS" : "SOLO-LECTURA";
+    return { token, revoke: async () => void vm.log.push([`revoke ${token}`]) };
+  });
+  const again = async () => {
+    vm.log = [];
+    asks.length = 0;
+    issue.labels = ["becario"];
+    plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+    return runPrivate(gh());
+  };
+  const steps = () => vmLog().map((a) => a.at(-1)!);
+  const at = (what: string) => steps().findIndex((s) => s.includes(what));
+  config.privateDeps = parseDeps("O/R:o/lib");
+  try {
+    hidden = true;
+    expect(await again()).toBe("done");
+    expect(asks).toEqual([undefined, ["o/lib"]]);
+    const order = [at("git clone"), at("revoke SOLO-LECTURA"), at("INSTALA"), at("revoke DEPS"), at("claude -p")];
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    const secret = Buffer.from("x-access-token:DEPS").toString("base64");
+    const seen = vmLog().filter((a) => a.some((x) => x.includes(secret)));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain("GIT_CONFIG_KEY_0=http.https://github.com/o/lib.extraHeader");
+    expect(seen[0]!.some((x) => x === "GIT_CONFIG_KEY_0=http.https://github.com/.extraHeader")).toBe(false);
+    // Sin la App en la dependencia, no corre el setup y dice qué hacer.
+    denied = true;
+    expect(await again()).toBe("failed");
+    expect(at("INSTALA")).toBe(-1);
+    expect(said()).toContain("Install my GitHub App in those repositories too");
+    // En un repo público nunca se pide.
+    denied = hidden = false;
+    expect(await again()).toBe("done");
+    expect(asks).toEqual([]);
+  } finally {
+    config.privateDeps = new Map();
+  }
+}));
+
+test("las dependencias privadas van por repo, de la misma cuenta y bien escritas", () => {
+  expect([...parseDeps("o/App:o/lib+o/ui, o/web:o/ui")]).toEqual([["o/app", ["o/lib", "o/ui"]], ["o/web", ["o/ui"]]]);
+  expect(parseDeps("").size).toBe(0);
+  for (const bad of ["o/lib", "o/app:", "o/app:lib", "o/app:o/lib:o/x", "o/app:o/a b"]) expect(() => parseDeps(bad)).toThrow("must look like");
+  expect(() => parseDeps("o/app:otra/lib")).toThrow("same owner");
+});
+
 test("el código privado nunca llega a un modelo gratis, ni con Claude sin cupo", () => withChain(async () => {
   for (const unknown of [true, undefined, null]) {
     hidden = unknown;
@@ -584,6 +635,8 @@ test("el permiso para clonar es de un solo repo, solo lee, y se revoca con él m
   const auth = authFrom({ GITHUB_APP_ID: "1", GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: "pkcs8", format: "pem" }) as string } as any);
   const lease = await auth.lease!("o/r");
   expect(sent.at(-1)!.body).toEqual({ repositories: ["r"], permissions: { contents: "read" } });
+  await auth.lease!("o/r", ["o/a", "o/b"]);
+  expect(sent.at(-1)!.body).toEqual({ repositories: ["a", "b"], permissions: { contents: "read" } });
   await lease.revoke();
   expect(sent.at(-1)).toMatchObject({ method: "DELETE", path: "/installation/token", auth: "Bearer ghs_x" });
   // Un token fijo no se puede acotar: con él no hay repos privados.

@@ -29,6 +29,26 @@ export function parseRepo(repo: string, yaml: string): Repo {
   return { repo, setup: text("setup", "true"), test, testFiles, ...(image && { image }) };
 }
 
+/**
+ * `org/app:org/lib+org/ui,org/web:org/ui`: qué repos privados puede bajar el `setup` de cada uno. Lo decide quien corre el bot:
+ * si lo dijera el repo, quien escribe en él leería otros a los que no tiene acceso.
+ */
+export function parseDeps(text = ""): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const name = /^[\w-]+\/[\w.-]+$/;
+  for (const entry of text.split(",").map((s) => s.trim()).filter(Boolean)) {
+    const [repo = "", list = "", ...rest] = entry.split(":").map((s) => s.trim());
+    const deps = list.split("+").map((s) => s.trim());
+    if (rest.length || ![repo, ...deps].every((r) => name.test(r))) throw new Error(`BECARIO_PRIVATE_DEPS: "${entry}" must look like org/app:org/lib+org/other`);
+    const owner = (r: string) => r.split("/")[0]!.toLowerCase();
+    // Un permiso de GitHub es de una sola cuenta.
+    const other = deps.find((d) => owner(d) !== owner(repo));
+    if (other) throw new Error(`BECARIO_PRIVATE_DEPS: ${other} and ${repo} must have the same owner`);
+    out.set(repo.toLowerCase(), [...new Set([...(out.get(repo.toLowerCase()) ?? []), ...deps])]);
+  }
+  return out;
+}
+
 /** Repos configurados en el servidor, para los que no llevan `.github/becario.yml`. Mandan sobre él. */
 export function localRepos(file: string | null): Repo[] {
   return file ? JSON.parse(readFileSync(file, "utf8")) : [];

@@ -7,12 +7,14 @@ const API = "https://api.github.com";
 type Json = any;
 export type Comment = { id: number; number: number; by: string; bot: boolean; at: string; body: string };
 
-/** Permiso para clonar un solo repo privado. Entra en la VM, así que solo lee y se revoca apenas se usa. */
+/** Permiso para clonar repos privados. Entra en la VM, así que solo lee, nombra cada repo y se revoca apenas se usa. */
 export type Lease = { token: string; revoke(): Promise<void> };
+export type Access = (only?: string[]) => Promise<Lease>;
 
 export type Auth = {
   token(repo: string): Promise<string>;
-  lease?(repo: string): Promise<Lease>;
+  /** Para leer `repo`, o solo los que diga `only`, de la misma cuenta. */
+  lease?(repo: string, only?: string[]): Promise<Lease>;
   /** Para leer el CI. Va aparte: si la App no tiene esos permisos, GitHub niega el token entero. */
   checks?(repo: string): Promise<string>;
   /** Repos donde está instalada, solo en las cuentas permitidas. */
@@ -47,8 +49,8 @@ export function authFrom(env = process.env): Auth {
   const installation = async (repo: string): Promise<number> => (await request(jwt(), "GET", `/repos/${repo}/installation`)).id;
 
   return {
-    async lease(repo) {
-      const token = await issue(await installation(repo), { repositories: [repo.split("/")[1]], permissions: { contents: "read" } });
+    async lease(repo, only = [repo]) {
+      const token = await issue(await installation(repo), { repositories: only.map((r) => r.split("/")[1]), permissions: { contents: "read" } });
       return { token, revoke: () => request(token, "DELETE", "/installation/token") };
     },
     checks: (repo) => cached(`checks:${repo}`, async () => issue(await installation(repo), { repositories: [repo.split("/")[1]], permissions: { checks: "read", actions: "read" } })),
@@ -309,12 +311,12 @@ export class GitHub {
     return (await this.call("GET", `/repos/${this.repo}`)).private !== false;
   }
 
-  /** Cómo clonar un repo privado, o null si es público. */
-  async privateClone(): Promise<(() => Promise<Lease>) | null> {
+  /** Cómo pedir permiso para clonar un repo privado, o los que se nombren. Null si este es público. */
+  async privateClone(): Promise<Access | null> {
     if (!(await this.hidden())) return null;
     const { reader, repo } = this;
     if (!reader) throw new Error("un repo privado necesita la GitHub App: GITHUB_TOKEN no se puede acotar ni revocar");
-    return () => reader(repo);
+    return (only) => reader(repo, only);
   }
 
   /** Crea el commit por API: el contenido no confiable nunca toca un git ni un disco de este servidor. */

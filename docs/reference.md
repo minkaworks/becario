@@ -15,6 +15,20 @@ image: node:24-bookworm # it must have bash, git and curl
 
 `setup` runs with internet, before the bot reads the issue. `test` runs without internet.
 
+### Private dependencies
+
+If `setup` downloads code from other private repositories, allow them in `~/.config/becario/env`, and install your GitHub App in them too:
+
+```sh
+BECARIO_PRIVATE_DEPS=org/app:org/lib+org/ui,org/web:org/ui
+```
+
+`setup` of `org/app` can then read `org/lib` and `org/ui` with git, and nothing else. This covers npm, Go, Cargo, pip and submodules when they point to GitHub, also with SSH addresses.
+
+- **`setup` runs code from the repository while that permission is alive.** It only reads those repositories, and it is revoked before the model starts. Still, anyone who can push to `org/app` could use it to read them, so allow only what those people may see.
+- It only works for private repositories, and with dependencies of the same owner.
+- Private package registries, such as GitHub Packages or a private npm registry, do not work yet.
+
 ## Choose what pays for it
 
 Fill in the keys you have in `~/.config/becario/env`. The bot uses them in this order, and moves on when one runs out:
@@ -47,7 +61,7 @@ The label shows the result: `becario-done`, `becario-no-change`, `becario-questi
 
 1. It reads the issue and its approval in one query. If the text changed after the approval, it refuses.
 2. It creates a microVM and runs `setup`, before reading the issue and without any key.
-3. It closes the network, except for the model provider, and checks that it is closed. The VM gets a fake key that is swapped for the real one outside. It has no GitHub token: for a private repository it gets a read-only one just to clone, and that is revoked before `setup`.
+3. It closes the network, except for the model provider, and checks that it is closed. The VM gets a fake key that is swapped for the real one outside. It has no GitHub token: for a private repository it gets a read-only one just to clone, and that is revoked before `setup`. Only if you allow [private dependencies](#private-dependencies), `setup` gets another one.
 4. The model writes a test that fails, and the bot posts that failure in the issue. Then the model looks for the fix.
 5. If the suite does not pass, the model gets a second turn. If the model fails, the next one starts from scratch. The same model is not repeated on another account, unless the first one ran out of quota.
 6. The bot runs the suite with the fix and again without it, to know whether the new test proves anything.
@@ -75,6 +89,7 @@ Set them in `~/.config/becario/env` or in the environment. The environment wins.
 | Variable | Default | What it does |
 |---|---|---|
 | `BECARIO_OWNERS` | the App's owner | Other accounts where it can work, separated by commas. It ignores the rest |
+| `BECARIO_PRIVATE_DEPS` | none | Other private repositories that `setup` can read. See [Private dependencies](#private-dependencies) |
 | `BECARIO_MODELS` | from your keys | Models in order, separated by commas: `claude-api/…`, `claude-plan/…` or `openrouter/…:free`. OpenCode's own free models (`opencode/…-free`) work too, but its terms do not allow unattended use |
 | `BECARIO_CLAUDE_MODEL` | `claude-opus-5-6` | The Claude model, when `BECARIO_MODELS` is not set |
 | `BECARIO_CLAUDE_EFFORT` | `low` | How much Claude thinks: `low`, `medium`, `high`, `xhigh` or `max`. More effort takes longer and spends more |
@@ -106,7 +121,7 @@ await start({ sandboxes: { cloud }, defaults: { BECARIO_SANDBOX: "cloud", BECARI
 
 ## Limits
 
-- Private repositories need a Claude key: private code never goes to free models. Private dependencies that `setup` downloads from other repositories do not work.
+- Private repositories need a Claude key: private code never goes to free models. `setup` can download [private dependencies](#private-dependencies) from other repositories if you allow them, but not from private package registries.
 - One issue at a time, in a VM with 2 GB of memory.
 - Not tested yet: a real Claude plan token inside microsandbox, and Claude in microsandbox on a Mac. Claude with an API key was tested in microsandbox on Linux.
 - The model does not read HTML comments or invisible characters in the issue, because the person who approves it cannot see them. This is a filter, not a guarantee.

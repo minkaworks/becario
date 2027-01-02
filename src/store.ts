@@ -6,11 +6,12 @@ export type Job = { repo: string; number: number; pull: boolean; mention?: Menti
 
 export const keyOf = (j: Job) => `${j.repo}#${j.number}${j.mention ? `@${j.mention.id}` : j.ci ? `!${j.ci}` : ""}`;
 
-type Data = { day: string; used: number; seen: Record<string, number>; /** Salió de la cola y todavía no se ve en GitHub. */ starting?: Job; jobs: Job[]; /** Por PR: el último commit en rojo ya atendido y cuántas veces lo intentó. */ ci: Record<string, { sha: string; tries: number }> };
+type Data = { day: string; used: number; seen: Record<string, number>; /** Salió de la cola y todavía no se ve en GitHub. */ starting?: Job[]; jobs: Job[]; /** Por PR: el último commit en rojo ya atendido y cuántas veces lo intentó. */ ci: Record<string, { sha: string; tries: number }> };
 
 /** Cola, tope diario y último comentario leído. En disco, para que un reinicio no pierda pedidos ni regale intentos. */
 export class Store {
-  private active: string | null = null;
+  /** Lo que está en curso. */
+  private active: Job[] = [];
   private d: Data = { day: "", used: 0, seen: {}, jobs: [], ci: {} };
 
   constructor(private max: number, private file: string | null, private now = () => new Date()) {
@@ -20,10 +21,11 @@ export class Store {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`no pude leer ${file}: ${e}`);
     }
-    const { starting } = this.d;
-    if (!starting) return;
+    // Hasta que pudo haber varios a la vez, se guardaba uno solo, sin lista.
+    const starting = [this.d.starting ?? []].flat();
+    if (starting.length === 0) return;
     this.d.starting = undefined;
-    this.add([{ ...starting, cut: true }]);
+    this.add(starting.map((j) => ({ ...j, cut: true })));
   }
 
   private save() {
@@ -57,13 +59,12 @@ export class Store {
   }
 
   has(job: Job): boolean {
-    return this.active === keyOf(job) || this.d.jobs.some((j) => keyOf(j) === keyOf(job));
+    return [...this.active, ...this.d.jobs].some((j) => keyOf(j) === keyOf(job));
   }
 
   /** ¿Hay algo en curso o en cola para este número? */
   busy(repo: string, number: number): boolean {
-    const re = `${repo}#${number}`;
-    return [this.active, ...this.d.jobs.map(keyOf)].some((k) => k !== null && k.split(/[@!]/)[0] === re);
+    return [...this.active, ...this.d.jobs].some((j) => j.repo === repo && j.number === number);
   }
 
   red(repo: string, number: number): { sha: string; tries: number } {
@@ -81,25 +82,30 @@ export class Store {
     return this.d.jobs;
   }
 
+  get running(): readonly Job[] {
+    return this.active;
+  }
+
+  /** Dos del mismo número no van a la vez, ni en repos distintos: pisarían sus etiquetas, o sus VMs, que se llaman por el número. */
   next(skip: (j: Job) => boolean = () => false): Job | undefined {
-    return this.d.jobs.find((j) => !skip(j) && (j.notBefore ?? 0) <= this.now().getTime());
+    return this.d.jobs.find((j) => !skip(j) && !this.active.some((a) => a.number === j.number) && (j.notBefore ?? 0) <= this.now().getTime());
   }
 
   /** Sale de la cola al empezar. Si el proceso muere antes de `began`, vuelve a entrar; después ya no se repite solo: se avisa en el issue. */
   start(job: Job) {
-    this.active = keyOf(job);
-    this.d.starting = job;
+    this.active.push(job);
+    this.d.starting = [...(this.d.starting ?? []), job];
     this.drop(job);
   }
 
-  began() {
-    this.d.starting = undefined;
+  began(job: Job) {
+    this.d.starting = this.d.starting?.filter((j) => keyOf(j) !== keyOf(job));
     this.save();
   }
 
-  finish() {
-    this.active = null;
-    this.began();
+  finish(job: Job) {
+    this.active = this.active.filter((j) => keyOf(j) !== keyOf(job));
+    this.began(job);
   }
 
   /** Lo cortado de este número ya se contó como fallido: no se repite. */

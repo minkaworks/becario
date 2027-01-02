@@ -1,7 +1,7 @@
 /** Estado del proceso, para quien lo vigile: /healthz responde 200 o 503, y /status da el detalle. Sin acciones: solo lectura. */
 export class Health {
   private lastOk = 0;
-  working: { issue: string; since: string } | null = null;
+  private jobs: { issue: string; since: string }[] = [];
   recent: { issue: string; result: string; at: string }[] = [];
 
   constructor(private maxSilenceMs: number, private now = Date.now) {
@@ -13,17 +13,22 @@ export class Health {
   }
 
   start(issue: string) {
-    this.working = { issue, since: new Date(this.now()).toISOString() };
+    this.jobs.push({ issue, since: new Date(this.now()).toISOString() });
   }
 
-  finish(result: string) {
-    if (this.working) this.recent = [{ issue: this.working.issue, result, at: new Date(this.now()).toISOString() }, ...this.recent].slice(0, 20);
-    this.working = null;
+  finish(issue: string, result: string) {
+    this.recent = [{ issue, result, at: new Date(this.now()).toISOString() }, ...this.recent].slice(0, 20);
+    this.jobs = this.jobs.filter((j) => j.issue !== issue);
   }
 
-  /** Sano si hace poco terminó una ronda de vigilancia y el trabajo en curso, si lo hay, no se pasó del tiempo. */
+  /** null si no hay nada en curso. */
+  get working() {
+    return this.jobs.length > 0 ? this.jobs : null;
+  }
+
+  /** Sano si hace poco terminó una ronda de vigilancia y ningún trabajo en curso se pasó del tiempo. */
   healthy(jobMs: number): boolean {
-    if (this.working && this.now() - Date.parse(this.working.since) >= jobMs) return false;
+    if (this.jobs.some((j) => this.now() - Date.parse(j.since) >= jobMs)) return false;
     return this.now() - this.lastOk < this.maxSilenceMs;
   }
 

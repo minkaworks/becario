@@ -130,11 +130,11 @@ export class Mundo {
       for (const p of yo.pedidos) if (p.clave === clave) p.empezo = true;
       return empieza.call(this, clave);
     };
-    Health.prototype.finish = function (r) {
+    Health.prototype.finish = function (clave, r) {
       // «Lo que no llegó a abrir una VM no cuenta para el tope».
       if (yo.cobrado && !yo.conVm) yo.cobrable--;
       yo.activo = null;
-      return acaba.call(this, r);
+      return acaba.call(this, clave, r);
     };
     config.stateFile = join(this.dir, "estado.json");
     await this.arranca();

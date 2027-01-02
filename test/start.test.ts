@@ -53,7 +53,7 @@ test("se declara atascado si las rondas fallan o un issue se pasa de tiempo", ()
   expect(h.healthy(500)).toBe(true);
   t = 700;
   expect(h.healthy(500)).toBe(false);
-  h.finish("done");
+  h.finish("a/b#1", "done");
   h.ok();
   expect(h.healthy(500)).toBe(true);
   expect(h.recent[0]).toMatchObject({ issue: "a/b#1", result: "done" });

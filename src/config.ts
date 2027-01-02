@@ -28,6 +28,8 @@ export const config = {
   /** Retomar solo un PR suyo con el CI en rojo. Nadie lo pide cada vez, así que se puede apagar. */
   fixCi: env.BECARIO_FIX_CI !== "0",
   maxPerDay: num("BECARIO_MAX_PER_DAY", 5),
+  /** Trabajos a la vez, cada uno en su VM. */
+  maxParallel: num("BECARIO_MAX_PARALLEL", 1),
   agentSeconds: num("BECARIO_AGENT_SECONDS", 900),
   pollSeconds: num("BECARIO_POLL_SECONDS", 10),
   listen: env.BECARIO_LISTEN ?? null,

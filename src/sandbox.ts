@@ -17,13 +17,29 @@ export const isOurs = (name: string | null | undefined, bot = config.name) => ne
 /** ¿Puede haber una VM nuestra olvidada? Al arrancar, y cuando una no se dejó borrar: ocupa 2 GB hasta que se barre. */
 export const orphans = { maybe: true };
 
+export const vmName = (number: number) => `${config.name}-${number}`;
+
+/** Las VMs de los trabajos en curso, y si ya terminaron de crearse. */
+const live = new Map<string, boolean>();
+export const isReady = (number: number) => live.get(vmName(number)) === true;
+/** Nuestra y de ningún trabajo en curso. Las copias de una VM llevan su nombre y un número más. */
+export const isOrphan = (name: string | null | undefined) => isOurs(name) && ![...live.keys()].some((vm) => name === vm || name!.startsWith(`${vm}-`));
+
 export class Sandbox implements AsyncDisposable {
   /** Tras cerrar la red ya no hay llave, pero un `.npmrc` que nombra la variable falla si no existe. */
   private gone: Record<string, string> = {};
-  private constructor(private vm: Machine, private tokens: Bound[]) {}
+  private constructor(private name: string, private vm: Machine, private tokens: Bound[]) {}
 
   static async create(name: string, image?: string, tokens: Bound[] = []): Promise<Sandbox> {
-    return new Sandbox(await provider().create(name, image, tokens), tokens);
+    live.set(name, false);
+    try {
+      const vm = await provider().create(name, image, tokens);
+      live.set(name, true);
+      return new Sandbox(name, vm, tokens);
+    } catch (e) {
+      live.delete(name);
+      throw e;
+    }
   }
 
   exec(script: string, seconds: number, env: Record<string, string> = {}): Promise<Out> {
@@ -50,5 +66,6 @@ export class Sandbox implements AsyncDisposable {
       orphans.maybe = true;
       console.error("no pude borrar la VM, la barro luego:", e instanceof Error ? e.message : e);
     });
+    live.delete(this.name);
   }
 }

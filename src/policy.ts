@@ -30,7 +30,8 @@ export function approvedRemarks(all: Remark[], writers: Set<string>, since: stri
 export const canWrite = (permission: string) => ["admin", "maintain", "write"].includes(permission);
 
 const MAX_FILES = 15;
-const MAX_BYTES = 300_000;
+// La VM manda archivos enteros: con un tope chico, editar una línea en cuatro archivos grandes ya no pasa.
+const MAX_BYTES = 2_000_000;
 // Archivos que ejecutan algo en CI, en la máquina de quien revisa o en su agente.
 const FORBIDDEN = [
   /^\.github\//i, /^\.gitlab-ci/i, /^\.circleci\//i, /(^|\/)\.git(\/|$|modules$|attributes$)/i, /(^|\/)\.husky\//i,

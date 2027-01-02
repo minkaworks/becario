@@ -27,6 +27,11 @@ test("acepta cambios normales y borrados", () => {
   expect(parseChanges("[]")).toEqual([]);
 });
 
+test("acepta tocar varios archivos grandes a la vez", () => {
+  const big = Array.from({ length: 8 }, (_, i) => ({ path: `src/${i}.rs`, mode: "100644", content: "x".repeat(90_000) }));
+  expect(parseChanges(JSON.stringify(big))).toHaveLength(8);
+});
+
 test.each([
   "../x", "/etc/passwd", "a//b", "a/../b", "./a", "", "a\nb", ".git/config", "sub/.git/hooks/x", ".gitmodules", ".github/workflows/ci.yml",
   ".GitHub/workflows/ci.yml", "Makefile", "package.json", "web/package.json", "go.mod", ".claude/settings.json", "AGENTS.md", ".vscode/tasks.json", ".envrc",
@@ -37,7 +42,7 @@ test.each([
 test("rechaza enlaces simbólicos, submódulos y cambios enormes", () => {
   expect(() => parseChanges(file({ mode: "120000" }))).toThrow();
   expect(() => parseChanges(file({ mode: "160000" }))).toThrow();
-  expect(() => parseChanges(file({ content: "x".repeat(300_001) }))).toThrow();
+  expect(() => parseChanges(file({ content: "x".repeat(2_000_001) }))).toThrow();
   expect(() => parseChanges(JSON.stringify(Array.from({ length: 16 }, (_, i) => ({ path: `${i}.go`, mode: "100644", content: "" }))))).toThrow();
   expect(() => parseChanges("{}")).toThrow();
 });

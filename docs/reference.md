@@ -26,6 +26,7 @@ BECARIO_PRIVATE_DEPS=org/app:org/lib+org/ui,org/web:org/ui
 `setup` of `org/app` can then read `org/lib` and `org/ui` with git, and nothing else. This covers npm, Go, Cargo, pip and submodules when they point to GitHub, also with SSH addresses.
 
 - **`setup` runs code from the repository while that permission is alive.** It only reads those repositories, and it is revoked before the model starts. Still, anyone who can push to `org/app` could use it to read them, so allow only what those people may see.
+- Write each name exactly as your dependency files do, including capitals. List the private dependencies of your dependencies too.
 - It only works for private repositories, and with dependencies of the same owner.
 - Private package registries, such as GitHub Packages or a private npm registry, do not work yet.
 

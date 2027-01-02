@@ -54,7 +54,7 @@ export function parseDeps(text = ""): Map<string, string[]> {
 const TAKEN = /^(BECARIO|JR|GITHUB_APP|ANTHROPIC|CLAUDE|OPENROUTER|OPENCODE|MSB|GIT|LD)_|^(GITHUB_TOKEN|PATH|HOME|LANG|PROMPT|CONFIG|COLLECTOR)$/;
 
 /** `org/app:NODE_AUTH_TOKEN@npm.pkg.github.com+PIP_TOKEN@pypi.example.com`: con qué llave entra el `setup` de cada repo a un registro. También lo decide quien corre el bot. */
-export function parseRegistries(text = "", has: (name: string) => boolean = () => true): Map<string, Bound[]> {
+export function parseRegistries(text = ""): Map<string, Bound[]> {
   const out = new Map<string, Bound[]>();
   for (const entry of text.split(",").map((s) => s.trim()).filter(Boolean)) {
     const [, repo, list] = entry.match(/^([\w-]+\/[\w.-]+)\s*:\s*(.+)$/) ?? [];
@@ -64,7 +64,6 @@ export function parseRegistries(text = "", has: (name: string) => boolean = () =
     for (const { name } of all) {
       if (TAKEN.test(name)) throw new Error(`BECARIO_REGISTRY_TOKENS: ${name} is reserved, use another name`);
       if (all.filter((t) => t.name === name).length > 1) throw new Error(`BECARIO_REGISTRY_TOKENS: ${name} is twice in ${repo}`);
-      if (!has(name)) throw new Error(`${name} is missing, and BECARIO_REGISTRY_TOKENS names it`);
     }
     out.set(repo.toLowerCase(), all);
   }

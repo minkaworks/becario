@@ -600,6 +600,12 @@ test("las dependencias privadas van por repo, de la misma cuenta y bien escritas
 test("la llave de un registro solo entra en repos privados y hasta cerrar la red", () => withChain(async () => {
   config.registryTokens = parseRegistries("O/R:NODE_AUTH_TOKEN@npm.example.com");
   try {
+    // La llave está en el entorno del bot, o la guarda el proveedor.
+    expect(() => provider()).toThrow("NODE_AUTH_TOKEN is missing");
+    fake.keepsTokens = true;
+    expect(provider()).toBe(fake);
+    delete fake.keepsTokens;
+    process.env.NODE_AUTH_TOKEN = "de-prueba";
     for (const [secret, created] of [[true, ["create", "becario-7", "NODE_AUTH_TOKEN@npm.example.com"]], [false, ["create", "becario-7"]]] as const) {
       hidden = secret;
       vm.log = [];
@@ -618,6 +624,8 @@ test("la llave de un registro solo entra en repos privados y hasta cerrar la red
     expect(() => provider()).toThrow("does not work with BECARIO_SANDBOX=fake");
   } finally {
     fake.bindsTokens = true;
+    delete fake.keepsTokens;
+    delete process.env.NODE_AUTH_TOKEN;
     config.registryTokens = new Map();
   }
 }));
@@ -627,7 +635,6 @@ test("las llaves de registros van por repo, con su servidor y sin pisar las del 
   for (const bad of ["A@x.com", "o/a:A", "o/a:A@localhost", "o/a:a@x.com", "o/a:A@x.com:8443", "o/a:A@https://x.com"]) expect(() => parseRegistries(bad)).toThrow("must look like");
   for (const name of ["ANTHROPIC_API_KEY", "GITHUB_TOKEN", "BECARIO_X", "PATH"]) expect(() => parseRegistries(`o/a:${name}@x.com`)).toThrow("reserved");
   expect(() => parseRegistries("o/a:A@x.com,o/a:A@y.com")).toThrow("twice");
-  expect(() => parseRegistries("o/a:A@x.com", () => false)).toThrow("A is missing");
 });
 
 test("el código privado nunca llega a un modelo gratis, ni con Claude sin cupo", () => withChain(async () => {

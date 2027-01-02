@@ -1,6 +1,6 @@
 # Becario
 
-A bot you host yourself. Approve a GitHub issue, and it reproduces the bug in a disposable microVM, fixes it and opens a draft pull request. It runs on Claude, on free models, or on both.
+A bot you host yourself. Approve a GitHub issue, and it reproduces the bug in a disposable microVM, fixes it and opens a draft pull request. It runs on Claude, on free models, or on your own AI gateway.
 
 ## Install
 
@@ -9,7 +9,7 @@ You need Linux with KVM or an Apple Silicon Mac, [Bun](https://bun.sh) 1.4.5 or 
 ```sh
 bun install -g git+https://github.com/minkaworks/becario.git
 becario init --name my-bot      # creates your own GitHub App
-$EDITOR ~/.config/becario/env   # add one key: Claude API, Claude plan or OpenRouter
+$EDITOR ~/.config/becario/env   # add one key: Claude API, Claude plan, OpenRouter or your gateway
 becario doctor                  # says what is missing
 becario run
 ```
@@ -28,7 +28,7 @@ Add the `becario` label to an issue, or write `@my-bot fix this`. Only people wi
 ## Safety
 
 - The model never sees your keys or a GitHub token, and its network only reaches the model provider.
-- Private code only goes to Claude, never to free models.
+- Private code only goes to Claude, or to your gateway if you allow it. Never to free models.
 - It cannot change CI, dependencies or agent configuration, and it never merges. Review its work: code in the VM can lie about its own tests.
 
 ## Results

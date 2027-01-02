@@ -1,6 +1,7 @@
-import { checkEffort, checkModel, defaultModels } from "./models.ts";
+import { checkEffort, checkModel, defaultModels, useGateway } from "./models.ts";
 
 const env = process.env;
+useGateway(env);
 const num = (name: string, fallback: number) => {
   const n = Number(env[name] ?? fallback);
   if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a positive number`);

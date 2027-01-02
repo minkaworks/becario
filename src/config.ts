@@ -1,4 +1,5 @@
 import { checkEffort, checkModel, defaultModels, useGateway } from "./models.ts";
+import { parseDeps } from "./repos.ts";
 
 const env = process.env;
 useGateway(env);
@@ -16,6 +17,7 @@ export const config = {
   sandbox: env.BECARIO_SANDBOX ?? "microsandbox",
   /** Cuentas donde trabaja, además de la dueña de la App. La App puede ser pública: sin esto, un extraño la instala y usa tus VMs. */
   owners: list(env.BECARIO_OWNERS).map((o) => o.toLowerCase()),
+  privateDeps: parseDeps(env.BECARIO_PRIVATE_DEPS),
   reposFile: env.BECARIO_REPOS_FILE ?? null,
   // En orden: si uno falla o se queda sin cupo, sigue el siguiente.
   models: (env.BECARIO_MODELS ? list(env.BECARIO_MODELS) : defaultModels(env)).map((m) => checkModel(m, env.BECARIO_ALLOW_PAID === "1")),

@@ -1,7 +1,7 @@
 /// <reference path="./text.d.ts" />
 import { agentScript, BUSY, ciPrompt, criticPrompt, fixPrompt, LIMIT, opencodeConfig, prompt, repairPrompt, reproducePrompt, reviewPrompt, STALLED } from "./agent.ts";
 import { config } from "./config.ts";
-import { ASKED, type GitHub, HttpError, type Issue, type Lease } from "./github.ts";
+import { type Access, ASKED, type GitHub, HttpError, type Issue, type Lease } from "./github.ts";
 import { command, install, limitPattern, privateModels, readReply, source, split, stallSeconds } from "./models.ts";
 import { type Change, codeBlock, Failure, failureOf, parseChanges, rejection, safeText } from "./policy.ts";
 import { Progress, RED_STEPS, REVIEW_STEPS, type Step, STEPS } from "./progress.ts";
@@ -223,7 +223,7 @@ type Solution = { changes: Change[]; summary: string; model: string; proof: "fai
 /** Un issue pasa por todas las fases; un pedido suelto, como atender una revisión, es una sola. */
 export type Task = { issue: Issue } | { ask: string };
 
-export async function solve(repo: Repo, number: number, task: Task, sha: string, report: (step: Step) => Promise<void>, reproduced: (output: string) => Promise<void> = async () => {}, clone: (() => Promise<Lease>) | null = null): Promise<Solution> {
+export async function solve(repo: Repo, number: number, task: Task, sha: string, report: (step: Step) => Promise<void>, reproduced: (output: string) => Promise<void> = async () => {}, clone: Access | null = null): Promise<Solution> {
   const models = usable(clone !== null);
   await using vm = await Sandbox.create(`${config.name}-${number}`, repo.image);
   // Con internet, pero sin haber leído el issue y sin ninguna llave.
@@ -233,10 +233,7 @@ export async function solve(repo: Repo, number: number, task: Task, sha: string,
     echo "$COLLECTOR" | base64 -d > /root/cambios.mjs
     ${install(models)}`, 420, { CONFIG: b64(opencodeConfig(models, config.effort)), COLLECTOR: b64(collector) });
   await fetchCode(vm, repo, sha, clone);
-  await prepare(vm, `set -e
-    cd ${DIR}
-    ${repo.setup}
-    cd ${DIR} && git add -A && git update-ref refs/tags/${BASE} $(git write-tree)`, 420);
+  await setUp(vm, repo, clone);
   const problems: string[] = [];
   let why: Failure | null = null;
   const beaten = new Set<string>();
@@ -281,20 +278,54 @@ async function prepare(vm: Sandbox, script: string, seconds: number, env: Record
 }
 
 /** El permiso va en el entorno de este único comando, que no corre nada del repo, y se revoca antes de seguir. */
-async function fetchCode(vm: Sandbox, repo: Repo, sha: string, clone: (() => Promise<Lease>) | null) {
+async function fetchCode(vm: Sandbox, repo: Repo, sha: string, clone: Access | null) {
   const script = `git clone -q https://github.com/${repo.repo}.git ${DIR} && cd ${DIR} && git checkout -q ${sha}`;
   if (!clone) return prepare(vm, script, 420);
-  const { token, revoke } = await clone();
+  // Si no se puede revocar, el trabajo termina aquí: nada del repo corre con el permiso vivo.
+  await withLease(await clone(), (token) => prepare(vm, script, 420, gitEnv(token, [""])));
+}
+
+async function withLease(lease: Lease, use: (token: string) => Promise<void>) {
   try {
-    await prepare(vm, script, 420, {
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
-      GIT_CONFIG_VALUE_0: `Authorization: Basic ${b64(`x-access-token:${token}`)}`,
-    });
+    await use(lease.token);
   } finally {
-    await revoke(); // si falla, el trabajo termina aquí: nada del repo corre con el permiso vivo
+    await lease.revoke();
   }
+}
+
+/** Git con permiso para `paths` de GitHub y para nada más. La VM no tiene llave SSH: una dirección SSH pasa a HTTPS. */
+function gitEnv(token: string, paths: string[]): Record<string, string> {
+  const pairs = [
+    ...paths.map((p) => [`http.https://github.com/${p}.extraHeader`, `Authorization: Basic ${b64(`x-access-token:${token}`)}`]),
+    ["url.https://github.com/.insteadOf", "git@github.com:"],
+    ["url.https://github.com/.insteadOf", "ssh://git@github.com/"],
+  ];
+  return {
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: String(pairs.length),
+    ...Object.fromEntries(pairs.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k!], [`GIT_CONFIG_VALUE_${i}`, v!]])),
+  };
+}
+
+/** Corre el `setup`. Si el dueño del bot autorizó otros repos privados, aquí sí hay un permiso vivo: solo lee esos, y muere al terminar. */
+async function setUp(vm: Sandbox, repo: Repo, clone: Access | null) {
+  const script = `set -e
+    cd ${DIR}
+    ${repo.setup}
+    cd ${DIR} && git add -A && git update-ref refs/tags/${BASE} $(git write-tree)`;
+  const deps = config.privateDeps.get(repo.repo.toLowerCase());
+  // En un repo público, el código privado podría salir en un PR o llegar a un modelo gratis.
+  if (deps && !clone) console.error(`${repo.repo}: es público, así que no baja las dependencias de BECARIO_PRIVATE_DEPS`);
+  if (!deps || !clone) return prepare(vm, script, 420);
+  const lease = await clone(deps).catch((e) => {
+    throw new Failure("I could not get access to its private dependencies. Install my GitHub App in those repositories too", `permiso para ${deps.join(", ")}: ${e instanceof Error ? e.message : e}`);
+  });
+  await withLease(lease, (token) => prepare(vm, script, 420, {
+    // Git compara la ruta entera: con y sin `.git` son dos.
+    ...gitEnv(token, deps.flatMap((d) => [d, `${d}.git`])),
+    GOPRIVATE: deps.map((d) => `github.com/${d}`).join(","),
+    CARGO_NET_GIT_FETCH_WITH_CLI: "true",
+  }));
 }
 
 const MAX_WAITS = 4;

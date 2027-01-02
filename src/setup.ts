@@ -114,6 +114,9 @@ export async function doctor(): Promise<Check[]> {
     const auth = authFrom();
     const repos = await auth.installed(config.owners);
     add("GitHub App installed in a repository", repos.length > 0, `https://github.com/apps/${config.name}/installations/new`);
+    const reachable = new Set(repos.map((r) => r.toLowerCase()));
+    for (const [repo, deps] of config.privateDeps)
+      for (const d of deps) add(`${repo} can download ${d}`, reachable.has(d.toLowerCase()), `install the App in ${d} too: https://github.com/apps/${config.name}/installations/new`);
     for (const r of repos) {
       const yaml = await readRepoFile(new GitHub(r, auth.token));
       let problem = yaml === null ? "missing" : "";

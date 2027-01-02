@@ -1,8 +1,9 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
-import { checkEffort, checkModel, command, defaultModels, install, readReply, secrets } from "../src/models.ts";
+import { afterEach, expect, test } from "bun:test";
+import { opencodeConfig } from "../src/agent.ts";
+import { checkEffort, checkModel, command, defaultModels, install, privateModels, readReply, secrets, source, useGateway } from "../src/models.ts";
 
 test("un modelo pagado hay que pedirlo", () => {
   expect(checkModel("openrouter/a/b:free", false)).toBe("openrouter/a/b:free");
@@ -72,4 +73,40 @@ test("lee la respuesta de Claude y distingue sin saldo, saturado y roto", () => 
   // Un resumen que habla de límites no es un límite.
   expect(result("Fixes the usage limit check", false).limited).toBe(false);
   expect(readReply('{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1798822200}}').resetsAt).toBe(1798822200_000);
+});
+
+const GATEWAY = { BECARIO_GATEWAY_URL: "https://ai.example.com/v1/", BECARIO_GATEWAY_KEY: "k", BECARIO_GATEWAY_MODELS: "acme/m-1, claude@x" };
+afterEach(() => useGateway({}));
+
+test("un gateway va primero, con sus modelos y su llave, y solo se abre la red hacia él", () => {
+  useGateway(GATEWAY);
+  expect(defaultModels(GATEWAY)).toEqual(["gateway/acme/m-1", "gateway/claude@x"]);
+  expect(defaultModels({ ...GATEWAY, ANTHROPIC_API_KEY: "x", OPENROUTER_API_KEY: "x" }).map((m) => m.split("/")[0]!)).toEqual(["gateway", "gateway", "claude-api", "openrouter", "openrouter"]);
+  const m = checkModel("gateway/acme/m-1", false);
+  expect(source(m)).toEqual({ engine: "opencode", host: "ai.example.com", secret: "BECARIO_GATEWAY_KEY" });
+  const [openai, anthropic] = ["", "anthropic"].map((api) => {
+    useGateway({ ...GATEWAY, BECARIO_GATEWAY_API: api });
+    return JSON.parse(opencodeConfig([m])).provider.gateway;
+  });
+  expect(openai).toMatchObject({ npm: "@ai-sdk/openai-compatible", options: { baseURL: "https://ai.example.com/v1", apiKey: "{env:BECARIO_GATEWAY_KEY}" }, whitelist: ["acme/m-1"] });
+  expect(anthropic.npm).toBe("@ai-sdk/anthropic");
+});
+
+test("un gateway recibe código privado solo si su dueño lo dice", () => {
+  const models = ["gateway/m", "openrouter/a:free", "claude-api/claude-x"];
+  for (const [value, allowed] of [[undefined, false], ["0", false], ["true", false], ["1", true]] as const) {
+    useGateway({ ...GATEWAY, BECARIO_GATEWAY_PRIVATE: value });
+    expect(privateModels(models)).toEqual(allowed ? ["gateway/m", "claude-api/claude-x"] : ["claude-api/claude-x"]);
+  }
+});
+
+test("un gateway mal puesto se dice al arrancar", () => {
+  for (const url of ["http://ai.example.com", "https://ai.example.com:8443", "https://u:p@ai.example.com", "https://ai.example.com/?key=x", "https://10.0.0.4/v1", "https://[::1]/v1", "https://localhost/v1", "nada"])
+    expect(() => useGateway({ ...GATEWAY, BECARIO_GATEWAY_URL: url })).toThrow("BECARIO_GATEWAY_URL");
+  expect(() => useGateway({ ...GATEWAY, BECARIO_GATEWAY_API: "otra" })).toThrow("BECARIO_GATEWAY_API");
+  // El token del plan no sale de Claude Code.
+  expect(() => useGateway({ ...GATEWAY, BECARIO_GATEWAY_KEY: "sk-ant-oat01-x" })).toThrow("CLAUDE_CODE_OAUTH_TOKEN");
+  expect(() => useGateway({ BECARIO_GATEWAY_KEY: "k" })).toThrow("BECARIO_GATEWAY_URL is missing");
+  expect(() => defaultModels({ BECARIO_GATEWAY_URL: "x" })).toThrow("BECARIO_GATEWAY_MODELS");
+  expect(() => checkModel("gateway/m", true)).toThrow("BECARIO_GATEWAY_URL");
 });

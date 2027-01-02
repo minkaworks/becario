@@ -59,7 +59,7 @@ const again = () => `add the \`${config.label}\` label or mention @\u200b${confi
 /** Los modelos que pueden atender un repo, en orden. */
 const usable = (hidden: boolean) => (hidden ? privateModels(config.models) : config.models);
 
-const NO_PRIVATE = "this repository is private, and I only send private code to Claude. Whoever runs me must set `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`";
+const NO_PRIVATE = "this repository is private, and I only send private code to Claude or to a gateway that my owner trusts. Whoever runs me must set `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or `BECARIO_GATEWAY_PRIVATE=1`";
 
 async function handleIssue(gh: GitHub, repo: Repo, { number, mention }: Job, began: () => void): Promise<string> {
   const keep = Boolean(mention);

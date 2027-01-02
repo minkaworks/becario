@@ -45,6 +45,23 @@ Fill in the keys you have in `~/.config/becario/env`. The bot uses them in this 
 - **Your plan is yours:** use its token only for your own bot. If a team shares the bot, use an API key. The token only goes to Claude Code. Claude paid by API, such as `openrouter/anthropic/claude-opus-5.6`, can run in OpenCode with `BECARIO_ALLOW_PAID=1`.
 - For another order, or only some of them, set `BECARIO_MODELS`. For example: `claude-plan/claude-sonnet-5-6,openrouter/z-ai/glm-5.3:free`.
 
+### Your own gateway
+
+Any service that speaks the OpenAI or Anthropic API works, such as LiteLLM, Vercel AI Gateway or a model provider. It runs on OpenCode, and goes before the other keys:
+
+```sh
+BECARIO_GATEWAY_URL=https://gateway.example.com/v1  # the base URL, without /chat/completions or /messages
+BECARIO_GATEWAY_KEY=...                             # an API key
+BECARIO_GATEWAY_MODELS=model-a,model-b              # as your gateway names them, in order
+BECARIO_GATEWAY_API=openai                          # or anthropic
+BECARIO_GATEWAY_PRIVATE=0                           # 1: it may receive code from private repositories
+```
+
+- **It needs HTTPS on port 443, a public domain name and a certificate from a public authority.** One that only exists inside your network does not work yet.
+- **The bot cannot tell what it costs:** set a spending limit in your gateway.
+- **The model must support tool calls, and a context of 128,000 tokens.** We only measured the models in [How well it works](#how-well-it-works).
+- In `BECARIO_MODELS`, its models are `gateway/<model>`.
+
 ## Use it
 
 Add the `becario` label to an issue, or write `@my-bot fix this`. Only people with write access can start it. It reacts with 👀 in about 10 seconds and keeps one comment up to date with its progress.
@@ -91,7 +108,7 @@ Set them in `~/.config/becario/env` or in the environment. The environment wins.
 |---|---|---|
 | `BECARIO_OWNERS` | the App's owner | Other accounts where it can work, separated by commas. It ignores the rest |
 | `BECARIO_PRIVATE_DEPS` | none | Other private repositories that `setup` can read. See [Private dependencies](#private-dependencies) |
-| `BECARIO_MODELS` | from your keys | Models in order, separated by commas: `claude-api/…`, `claude-plan/…` or `openrouter/…:free`. OpenCode's own free models (`opencode/…-free`) work too, but its terms do not allow unattended use |
+| `BECARIO_MODELS` | from your keys | Models in order, separated by commas: `claude-api/…`, `claude-plan/…`, `gateway/…` or `openrouter/…:free`. OpenCode's own free models (`opencode/…-free`) work too, but its terms do not allow unattended use |
 | `BECARIO_CLAUDE_MODEL` | `claude-opus-5-6` | The Claude model, when `BECARIO_MODELS` is not set |
 | `BECARIO_CLAUDE_EFFORT` | `low` | How much Claude thinks: `low`, `medium`, `high`, `xhigh` or `max`. More effort takes longer and spends more |
 | `BECARIO_ALLOW_PAID` | off | `1` allows OpenRouter and OpenCode models that are not free |
@@ -122,7 +139,7 @@ await start({ sandboxes: { cloud }, defaults: { BECARIO_SANDBOX: "cloud", BECARI
 
 ## Limits
 
-- Private repositories need a Claude key: private code never goes to free models. `setup` can download [private dependencies](#private-dependencies) from other repositories if you allow them, but not from private package registries.
+- Private repositories need a Claude key, or a gateway with `BECARIO_GATEWAY_PRIVATE=1`: private code never goes to free models. `setup` can download [private dependencies](#private-dependencies) from other repositories if you allow them, but not from private package registries.
 - One issue at a time, in a VM with 2 GB of memory.
 - Not tested yet: a real Claude plan token inside microsandbox, and Claude in microsandbox on a Mac. Claude with an API key was tested in microsandbox on Linux.
 - The model does not read HTML comments or invisible characters in the issue, because the person who approves it cannot see them. This is a filter, not a guarantee.

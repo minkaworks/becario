@@ -1,5 +1,6 @@
 // Prueba con microVMs de verdad, sin modelo ni llaves reales: `make real`. Necesita msb y KVM (o una Mac con Apple Silicon).
-import { command, install, readReply, secrets } from "../../src/models.ts";
+import { opencodeConfig } from "../../src/agent.ts";
+import { command, install, readReply, secrets, source, useGateway } from "../../src/models.ts";
 import { microsandbox as provider } from "../../src/microsandbox.ts";
 
 const KEY = "sk-de-mentira-pero-secreta";
@@ -66,6 +67,21 @@ try {
     const wrote = await say("cat /root/x/hi.txt");
     const ok = real ? reply.error === null && wrote.stdout.trim() === "hi" : /401|invalid|authenticat/i.test(reply.error ?? "") && /"api_error_status":401/.test(r.stdout);
     check(`${model}: ${real ? "trabaja" : "llega a Anthropic, que rechaza la llave inventada"}`, ok, `${r.code} ${reply.error} ${r.stdout.slice(-600)} ${r.stderr.slice(-300)}`);
+  }
+
+  // OpenRouter hace de gateway: habla los dos idiomas. OpenCode tiene que conocer el proveedor sin bajar nada.
+  const key = process.env.GATEWAY_TEST_KEY;
+  for (const api of ["openai", "anthropic"]) {
+    process.env.BECARIO_GATEWAY_KEY = key || "sk-or-v1-de-mentira";
+    useGateway({ BECARIO_GATEWAY_URL: "https://openrouter.ai/api/v1", BECARIO_GATEWAY_KEY: "x", BECARIO_GATEWAY_API: api });
+    const model = "gateway/z-ai/glm-5.3:free";
+    await vm.close(source(model).host, source(model).secret);
+    const r = await vm.exec(`mkdir -p /root/x /root/.config/opencode && echo "$CONFIG" | base64 -d > /root/.config/opencode/opencode.json && cd /root/x && git init -q && ${command(model, false)}`, 180,
+      { CONFIG: btoa(opencodeConfig([model])), PROMPT: btoa("Create hi.txt with the word hi, then reply DONE") });
+    const reply = readReply(r.stdout);
+    const wrote = await say("cat /root/x/hi.txt");
+    const ok = key ? reply.error === null && wrote.stdout.trim() === "hi" : /"statusCode":401/.test(r.stdout);
+    check(`gateway ${api}: ${key ? "trabaja" : "llega, y rechaza la llave inventada"}`, ok, `${r.code} ${reply.error} ${r.stdout.slice(-600)} ${r.stderr.slice(-300)}`);
   }
 } finally {
   await vm.remove();

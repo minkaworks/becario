@@ -13,6 +13,11 @@ for (let i = 0; i + 1 < out.length; i += 2) {
   const plain = !gone && lstatSync(path).isFile();
   let content = null;
   if (plain) content = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
-  list.push({ path, mode: gone ? oldMode : newMode, content });
+  // Cuánto escribió de verdad: el archivo entero puede ser grande y el cambio, una línea.
+  const lines = git("--literal-pathspecs", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-renames", "--text", "-U0", base, "--", path).split("\n");
+  // Lo de antes del primer «@@» es el encabezado.
+  const start = lines.findIndex((l) => l.startsWith("@@"));
+  const added = start < 0 ? 0 : lines.slice(start).reduce((n, l) => n + (l[0] === "+" ? l.length : 0), 0);
+  list.push({ path, mode: gone ? oldMode : newMode, content, added });
 }
 process.stdout.write(JSON.stringify(list));

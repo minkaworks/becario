@@ -225,8 +225,11 @@ export type Task = { issue: Issue } | { ask: string };
 
 export async function solve(repo: Repo, number: number, task: Task, sha: string, report: (step: Step) => Promise<void>, reproduced: (output: string) => Promise<void> = async () => {}, clone: Access | null = null): Promise<Solution> {
   const models = usable(clone !== null);
-  await using vm = await Sandbox.create(`${config.name}-${number}`, repo.image);
-  // Con internet, pero sin haber leído el issue y sin ninguna llave.
+  const tokens = config.registryTokens.get(repo.repo.toLowerCase());
+  // Igual que las dependencias: en un repo público, el código privado podría salir.
+  if (tokens && !clone) console.error(`${repo.repo}: es público, así que no usa BECARIO_REGISTRY_TOKENS`);
+  await using vm = await Sandbox.create(`${config.name}-${number}`, repo.image, clone ? tokens : undefined);
+  // Con internet, pero sin haber leído el issue y sin ver ninguna llave.
   await prepare(vm, `set -e
     mkdir -p /root/work /root/.config/opencode
     echo "$CONFIG" | base64 -d > /root/.config/opencode/opencode.json

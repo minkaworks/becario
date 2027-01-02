@@ -28,7 +28,27 @@ BECARIO_PRIVATE_DEPS=org/app:org/lib+org/ui,org/web:org/ui
 - **`setup` runs code from the repository while that permission is alive.** It only reads those repositories, and it is revoked before the model starts. Still, anyone who can push to `org/app` could use it to read them, so allow only what those people may see.
 - Write each name exactly as your dependency files do, including capitals. List the private dependencies of your dependencies too.
 - It only works for private repositories, and with dependencies of the same owner.
-- Private package registries, such as GitHub Packages or a private npm registry, do not work yet.
+
+### Private package registries
+
+For packages in GitHub Packages, a private npm registry, Artifactory or similar, say which token `setup` uses, and for which server:
+
+```sh
+NODE_AUTH_TOKEN=...   # a token that can only read packages
+BECARIO_REGISTRY_TOKENS=org/app:NODE_AUTH_TOKEN@npm.pkg.github.com
+```
+
+The repository names the variable as usual, for example in its `.npmrc`:
+
+```ini
+@org:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+```
+
+- **The VM never sees the token.** It gets a fake one that is swapped for the real one outside, only towards that server, and only during `setup`.
+- **Use a read-only token.** Code in `setup` cannot copy it, but it can use it on that server.
+- Add more with `+`: `org/app:NODE_AUTH_TOKEN@npm.pkg.github.com+PIP_TOKEN@pypi.example.com`. It works when the token travels in a header, also as a Basic password.
+- It only works for private repositories, and the server must use HTTPS on port 443 with a public domain name.
 
 ## Choose what pays for it
 
@@ -108,6 +128,7 @@ Set them in `~/.config/becario/env` or in the environment. The environment wins.
 |---|---|---|
 | `BECARIO_OWNERS` | the App's owner | Other accounts where it can work, separated by commas. It ignores the rest |
 | `BECARIO_PRIVATE_DEPS` | none | Other private repositories that `setup` can read. See [Private dependencies](#private-dependencies) |
+| `BECARIO_REGISTRY_TOKENS` | none | Tokens that `setup` can use in private registries. See [Private package registries](#private-package-registries) |
 | `BECARIO_MODELS` | from your keys | Models in order, separated by commas: `claude-api/…`, `claude-plan/…`, `gateway/…` or `openrouter/…:free`. OpenCode's own free models (`opencode/…-free`) work too, but its terms do not allow unattended use |
 | `BECARIO_CLAUDE_MODEL` | `claude-opus-5-6` | The Claude model, when `BECARIO_MODELS` is not set |
 | `BECARIO_CLAUDE_EFFORT` | `low` | How much Claude thinks: `low`, `medium`, `high`, `xhigh` or `max`. More effort takes longer and spends more |
@@ -139,7 +160,7 @@ await start({ sandboxes: { cloud }, defaults: { BECARIO_SANDBOX: "cloud", BECARI
 
 ## Limits
 
-- Private repositories need a Claude key, or a gateway with `BECARIO_GATEWAY_PRIVATE=1`: private code never goes to free models. `setup` can download [private dependencies](#private-dependencies) from other repositories if you allow them, but not from private package registries.
+- Private repositories need a Claude key, or a gateway with `BECARIO_GATEWAY_PRIVATE=1`: private code never goes to free models. `setup` can download [private dependencies](#private-dependencies) and use [private package registries](#private-package-registries) if you allow them.
 - One issue at a time, in a VM with 2 GB of memory.
 - Not tested yet: a real Claude plan token inside microsandbox, and Claude in microsandbox on a Mac. Claude with an API key was tested in microsandbox on Linux.
 - The model does not read HTML comments or invisible characters in the issue, because the person who approves it cannot see them. This is a filter, not a guarantee.

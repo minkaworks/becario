@@ -28,8 +28,9 @@ function answer(script: string): Out {
 }
 
 export const fake: Provider = {
-  async create(name) {
-    vm.log.push(["create", name]);
+  bindsTokens: true,
+  async create(name, _image, tokens = []) {
+    vm.log.push(["create", name, ...tokens.map((t) => `${t.name}@${t.host}`)]);
     return {
       async exec(script, _seconds, env = {}) {
         vm.log.push(["exec", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), script]);

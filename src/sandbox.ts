@@ -1,5 +1,5 @@
 import { config } from "./config.ts";
-import type { Machine, Out, Provider } from "./machine.ts";
+import type { Bound, Machine, Out, Provider } from "./machine.ts";
 import { microsandbox } from "./microsandbox.ts";
 
 const providers: Record<string, Provider> = { microsandbox };
@@ -8,6 +8,7 @@ export const addSandboxes = (more: Record<string, Provider>) => void Object.assi
 export function provider(): Provider {
   const found = Object.hasOwn(providers, config.sandbox) ? providers[config.sandbox] : undefined;
   if (!found) throw new Error(`BECARIO_SANDBOX must be ${Object.keys(providers).join(" or ")}`);
+  if (config.registryTokens.size > 0 && !found.bindsTokens) throw new Error(`BECARIO_REGISTRY_TOKENS does not work with BECARIO_SANDBOX=${config.sandbox}`);
   return found;
 }
 
@@ -17,14 +18,16 @@ export const isOurs = (name: string | null | undefined, bot = config.name) => ne
 export const orphans = { maybe: true };
 
 export class Sandbox implements AsyncDisposable {
-  private constructor(private vm: Machine) {}
+  /** Tras cerrar la red ya no hay llave, pero un `.npmrc` que nombra la variable falla si no existe. */
+  private gone: Record<string, string> = {};
+  private constructor(private vm: Machine, private tokens: Bound[]) {}
 
-  static async create(name: string, image?: string): Promise<Sandbox> {
-    return new Sandbox(await provider().create(name, image));
+  static async create(name: string, image?: string, tokens: Bound[] = []): Promise<Sandbox> {
+    return new Sandbox(await provider().create(name, image, tokens), tokens);
   }
 
   exec(script: string, seconds: number, env: Record<string, string> = {}): Promise<Out> {
-    return this.vm.exec(script, seconds, env);
+    return this.vm.exec(script, seconds, { ...this.gone, ...env });
   }
 
   async must(what: string, script: string, seconds: number, env?: Record<string, string>): Promise<string> {
@@ -35,6 +38,7 @@ export class Sandbox implements AsyncDisposable {
 
   async lock(host: string, secret?: string) {
     await this.vm.close(host, secret);
+    this.gone = Object.fromEntries(this.tokens.map((t) => [t.name, "not-available"]));
     const leak = await this.exec("curl -s -m 5 -o /dev/null https://github.com", 20);
     if (leak.code === 0) throw new Error("la VM todavía tiene salida a internet");
     // Sin curl el control de arriba no diría nada.

@@ -86,6 +86,38 @@ try {
 } finally {
   await vm.remove();
 }
+
+// La llave de un registro: el `setup` la usa sin verla. Este servidor repite lo que recibe.
+const TOKEN = "token-de-registro-secreto";
+process.env.ECHO_TOKEN = TOKEN;
+// GitHub Packages pide entrar hasta para un paquete público, así que sirve de registro privado.
+const packages = process.env.PACKAGES_TEST_TOKEN;
+process.env.NODE_AUTH_TOKEN = packages || "ghp_de_mentira";
+const reg = await provider.create(NAME, undefined, [{ name: "ECHO_TOKEN", host: "postman-echo.com" }, { name: "NODE_AUTH_TOKEN", host: "npm.pkg.github.com" }]);
+try {
+  const say = async (script: string, seconds = 60) => {
+    const r = await reg.exec(script, seconds);
+    return { ...r, all: `${r.code} ${r.stdout.slice(-600)} ${r.stderr.slice(-600)}`.trim() };
+  };
+  const env = await say("env; cat /proc/1/environ | tr '\\0' '\\n'");
+  check("registro: la VM no ve las llaves", env.stdout.includes("ECHO_TOKEN=") && ![TOKEN, packages].some((t) => t && env.stdout.includes(t)), "una llave real está en el entorno, o no hay ninguna");
+  const bearer = await say('curl -sS -m 20 -H "authorization: Bearer $ECHO_TOKEN" https://postman-echo.com/headers');
+  check("registro: la real sale hacia su servidor", bearer.stdout.includes(TOKEN), bearer.all);
+  const basic = await say('curl -sS -m 20 -u "ana:$ECHO_TOKEN" https://postman-echo.com/headers');
+  check("registro: también como contraseña", basic.stdout.includes(btoa(`ana:${TOKEN}`)), basic.all);
+  const other = await say('curl -sS -m 20 -H "authorization: Bearer $ECHO_TOKEN" https://httpbingo.org/headers');
+  check("registro: la real no sale hacia otro servidor", !other.all.includes(TOKEN), other.all);
+  const npm = await say(`mkdir -p /root/n && cd /root/n && npm init -y >/dev/null && printf '%s\\n' '@github:registry=https://npm.pkg.github.com' '//npm.pkg.github.com/:_authToken=\${NODE_AUTH_TOKEN}' > .npmrc && npm install --ignore-scripts --no-audit --no-fund is-odd @github/catalyst; code=$?; ls node_modules/@github; exit $code`, 120);
+  check(`registro: npm ${packages ? "instala de GitHub Packages y del registro público" : "llega a GitHub Packages, que rechaza la llave inventada"}`, packages ? npm.code === 0 && npm.stdout.includes("catalyst") : /E401|401/.test(npm.all), npm.all);
+  const pip = await say("apt-get update -qq >/dev/null && apt-get install -y -qq python3-pip >/dev/null 2>&1; pip download --no-deps -q -d /tmp/p six && ls /tmp/p", 120);
+  check("registro: pip sigue bajando de PyPI", pip.stdout.includes("six"), pip.all);
+
+  await reg.close("postman-echo.com");
+  const after = await say('echo "[$ECHO_TOKEN]"; curl -sS -m 20 -H "authorization: Bearer $ECHO_TOKEN" https://postman-echo.com/headers; ls /root/n/node_modules/@github');
+  check("registro: al cerrar la red ya no hay llave, y queda lo instalado", after.stdout.startsWith("[]") && !after.stdout.includes(TOKEN) && (!packages || after.stdout.includes("catalyst")), after.all);
+} finally {
+  await reg.remove();
+}
 check("no deja nada al terminar", left().length === 0, left().join(" "));
 await provider.create(NAME);
 await provider.sweep(ours);

@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config } from "../src/config.ts";
 import { ASKED, authFrom, GitHub, setRetryMs } from "../src/github.ts";
-import { addSandboxes, orphans } from "../src/sandbox.ts";
+import { addSandboxes, orphans, provider } from "../src/sandbox.ts";
 import { type Job, Store } from "../src/store.ts";
 import { asked, Watcher } from "../src/watch.ts";
-import { parseDeps, parseRepo } from "../src/repos.ts";
+import { parseDeps, parseRegistries, parseRepo } from "../src/repos.ts";
 import { forget, recover, run as runJob, settleAll, settling, setWaitMs } from "../src/work.ts";
 import { fake, type Plan, vm } from "./fake.ts";
 
@@ -595,6 +595,39 @@ test("las dependencias privadas van por repo, de la misma cuenta y bien escritas
   expect(parseDeps("").size).toBe(0);
   for (const bad of ["o/lib", "o/app:", "o/app:lib", "o/app:o/lib:o/x", "o/app:o/a b"]) expect(() => parseDeps(bad)).toThrow("must look like");
   expect(() => parseDeps("o/app:otra/lib")).toThrow("same owner");
+});
+
+test("la llave de un registro solo entra en repos privados y hasta cerrar la red", () => withChain(async () => {
+  config.registryTokens = parseRegistries("O/R:NODE_AUTH_TOKEN@npm.example.com");
+  try {
+    for (const [secret, created] of [[true, ["create", "becario-7", "NODE_AUTH_TOKEN@npm.example.com"]], [false, ["create", "becario-7"]]] as const) {
+      hidden = secret;
+      vm.log = [];
+      issue.labels = ["becario"];
+      plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
+      expect(await runPrivate()).toBe("done");
+      expect(vmLog()[0]).toEqual([...created]);
+      // Después de cerrar, la variable existe pero no sirve; antes, el bot no la pisa.
+      const closed = vmLog().findIndex((a) => a[0] === "close");
+      const dummy = (a: string[]) => a.includes("NODE_AUTH_TOKEN=not-available");
+      expect(vmLog().slice(0, closed).some(dummy)).toBe(false);
+      expect(vmLog().slice(closed).filter((a) => a[0] === "exec").every(dummy)).toBe(secret);
+    }
+    // Un proveedor que no sabe esconder la llave no se usa.
+    delete fake.bindsTokens;
+    expect(() => provider()).toThrow("does not work with BECARIO_SANDBOX=fake");
+  } finally {
+    fake.bindsTokens = true;
+    config.registryTokens = new Map();
+  }
+}));
+
+test("las llaves de registros van por repo, con su servidor y sin pisar las del bot", () => {
+  expect([...parseRegistries("o/App:A_TOKEN@npm.x.com+B@pypi.x.com")]).toEqual([["o/app", [{ name: "A_TOKEN", host: "npm.x.com" }, { name: "B", host: "pypi.x.com" }]]]);
+  for (const bad of ["A@x.com", "o/a:A", "o/a:A@localhost", "o/a:a@x.com", "o/a:A@x.com:8443", "o/a:A@https://x.com"]) expect(() => parseRegistries(bad)).toThrow("must look like");
+  for (const name of ["ANTHROPIC_API_KEY", "GITHUB_TOKEN", "BECARIO_X", "PATH"]) expect(() => parseRegistries(`o/a:${name}@x.com`)).toThrow("reserved");
+  expect(() => parseRegistries("o/a:A@x.com,o/a:A@y.com")).toThrow("twice");
+  expect(() => parseRegistries("o/a:A@x.com", () => false)).toThrow("A is missing");
 });
 
 test("el código privado nunca llega a un modelo gratis, ni con Claude sin cupo", () => withChain(async () => {

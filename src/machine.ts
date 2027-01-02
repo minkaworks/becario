@@ -2,6 +2,9 @@
 
 export type Out = { stdout: string; stderr: string; code: number };
 
+/** Una llave que la VM usa sin verla: recibe una falsa en la variable `name`, que se cambia por la real solo hacia `host`. */
+export type Bound = { name: string; host: string };
+
 /** Una máquina desechable. Se borra siempre, también si algo falla. */
 export interface Machine {
   exec(script: string, seconds: number, env?: Record<string, string>): Promise<Out>;
@@ -11,7 +14,10 @@ export interface Machine {
 }
 
 export interface Provider {
-  create(name: string, image?: string): Promise<Machine>;
+  /** `tokens`: llaves que valen hasta el primer `close`. Solo llegan si el proveedor declara `bindsTokens`. */
+  create(name: string, image?: string, tokens?: Bound[]): Promise<Machine>;
+  /** Sabe cumplir lo que promete `Bound`. Sin esto, el bot no arranca con tokens de registros: nunca entra uno real a la VM. */
+  bindsTokens?: true;
   /** ¿Cabe otra máquina ahora? */
   hasRoom(): Promise<boolean>;
   /** Borra las que dejó una corrida cortada. `ours` dice si un nombre es de una VM de este bot: las demás no se tocan. */

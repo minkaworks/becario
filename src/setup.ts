@@ -81,6 +81,11 @@ CLAUDE_CODE_OAUTH_TOKEN=
 # 3. Free models on OpenRouter: https://openrouter.ai/keys
 OPENROUTER_API_KEY=
 
+# Or your own gateway or model provider, if it speaks the OpenAI or Anthropic API. It goes before the others.
+# BECARIO_GATEWAY_URL=https://gateway.example.com/v1
+# BECARIO_GATEWAY_KEY=
+# BECARIO_GATEWAY_MODELS=model-name
+
 BECARIO_MAX_PER_DAY=5
 `;
 

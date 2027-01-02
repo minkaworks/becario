@@ -1,4 +1,5 @@
 // Quién atiende cada modelo y con qué llave. No lee config.ts: config.ts lo usa para armar su lista.
+import { existsSync, readFileSync } from "node:fs";
 
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
@@ -15,6 +16,36 @@ const SOURCES: Record<string, Source> = {
 };
 const FREE: Record<string, string> = { opencode: "-free", openrouter: ":free" };
 
+type Env = Record<string, string | undefined>;
+export const hasSecret = (env: Env, name: string) => Boolean(env[name] || env[`${name}_FILE`]);
+
+const KEY = "BECARIO_GATEWAY_KEY";
+/** Cualquier servicio que hable como OpenAI o como Anthropic. `trusted`: su dueño aceptó mandarle código privado. */
+export type Gateway = { url: string; api: "openai" | "anthropic"; trusted: boolean };
+export let gateway: Gateway | null = null;
+
+/** Lee el gateway del entorno. Sale de quien corre el bot, nunca de un repo: recibe el código y la llave. */
+export function useGateway(env: Env): void {
+  gateway = null;
+  delete SOURCES.gateway;
+  if (!env.BECARIO_GATEWAY_URL) {
+    if (env.BECARIO_GATEWAY_MODELS || hasSecret(env, KEY)) throw new Error("BECARIO_GATEWAY_URL is missing");
+    return;
+  }
+  const url = URL.canParse(env.BECARIO_GATEWAY_URL) ? new URL(env.BECARIO_GATEWAY_URL) : null;
+  // La VM solo sale por HTTPS al puerto 443, y microsandbox no resuelve nombres hacia redes internas.
+  if (!url || url.protocol !== "https:" || url.port || url.username || url.password || url.search || url.hash) throw new Error("BECARIO_GATEWAY_URL must look like https://gateway.example.com/v1: HTTPS, port 443, and no key in it");
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*$/.test(url.hostname)) throw new Error("BECARIO_GATEWAY_URL needs a public domain name, not an address");
+  const api = env.BECARIO_GATEWAY_API || "openai";
+  if (api !== "openai" && api !== "anthropic") throw new Error("BECARIO_GATEWAY_API must be openai or anthropic");
+  const file = env[`${KEY}_FILE`];
+  const key = env[KEY] || (file && existsSync(file) ? readFileSync(file, "utf8").trim() : "");
+  // El token del plan solo puede usarse en Claude Code.
+  if (key.startsWith("sk-ant-oat")) throw new Error(`${KEY} is a Claude plan token, and those only work in Claude Code. Put it in CLAUDE_CODE_OAUTH_TOKEN`);
+  gateway = { url: url.href.replace(/\/+$/, ""), api, trusted: env.BECARIO_GATEWAY_PRIVATE === "1" };
+  SOURCES.gateway = { engine: "opencode", host: url.hostname, secret: KEY };
+}
+
 export const split = (model: string) => [model.slice(0, model.indexOf("/")), model.slice(model.indexOf("/") + 1)] as const;
 export const source = (model: string): Source => SOURCES[split(model)[0]]!;
 export const secrets = (models: string[]) => [...new Set(models.flatMap((m) => source(m).secret ?? []))];
@@ -22,26 +53,29 @@ export const secrets = (models: string[]) => [...new Set(models.flatMap((m) => s
 /** `<origen>/<modelo>`. El token del plan solo entra en Claude Code, porque `claude-plan` no tiene otro motor; lo que se paga por API puede correr en OpenCode. La llave de OpenRouter puede no tener tope: un modelo pagado exige pedirlo a propósito. */
 export function checkModel(model: string, allowPaid: boolean): string {
   const [from, name] = split(model);
-  if (!Object.hasOwn(SOURCES, from) || !/^[\w.:\/-]+$/.test(name)) throw new Error(`${model}: it must be <source>/<model>, and the source ${Object.keys(SOURCES).join(", ")}`);
+  if (from === "gateway" && !gateway) throw new Error(`${model}: set BECARIO_GATEWAY_URL first`);
+  if (!Object.hasOwn(SOURCES, from) || !/^[\w.:@\/-]+$/.test(name)) throw new Error(`${model}: it must be <source>/<model>, and the source ${Object.keys(SOURCES).join(", ")}`);
   const claude = /claude|anthropic/i.test(name);
   if (source(model).engine === "claude") {
     if (!claude) throw new Error(`${model}: ${from} only runs Claude models`);
     return model;
   }
+  // Un gateway se configura a propósito, y no dice cuánto cobra.
+  if (from === "gateway") return model;
   if (!allowPaid && !model.endsWith(FREE[from]!)) throw new Error(`${model} is not free; set BECARIO_ALLOW_PAID=1 if you mean it`);
   return model;
 }
 
-/** El código privado solo va a Claude: un modelo gratis puede guardar lo que lee. */
-export const privateModels = (models: string[]) => models.filter((m) => source(m).engine === "claude");
+/** El código privado solo va a Claude, o al gateway en que confía el dueño: un modelo gratis puede guardar lo que lee. */
+export const privateModels = (models: string[]) => models.filter((m) => source(m).engine === "claude" || (split(m)[0] === "gateway" && gateway?.trusted === true));
 
-type Env = Record<string, string | undefined>;
-export const hasSecret = (env: Env, name: string) => Boolean(env[name] || env[`${name}_FILE`]);
-
-/** Sin BECARIO_MODELS, el orden sale de las llaves que haya: primero los créditos, luego el plan y al final lo gratis. */
+/** Sin BECARIO_MODELS, el orden sale de las llaves que haya: primero el gateway, luego los créditos, el plan y al final lo gratis. */
 export function defaultModels(env: Env): string[] {
   const claude = env.BECARIO_CLAUDE_MODEL || "claude-opus-5-6";
-  const paid = ["claude-api", "claude-plan"].filter((s) => hasSecret(env, SOURCES[s]!.secret!)).map((s) => `${s}/${claude}`);
+  const own = (env.BECARIO_GATEWAY_MODELS ?? "").split(",").map((m) => m.trim()).filter(Boolean).map((m) => `gateway/${m}`);
+  if (env.BECARIO_GATEWAY_URL && own.length === 0) throw new Error("BECARIO_GATEWAY_MODELS is missing: the models to use, as your gateway names them");
+  const claudes = ["claude-api", "claude-plan"].filter((s) => hasSecret(env, SOURCES[s]!.secret!)).map((s) => `${s}/${claude}`);
+  const paid = [...own, ...claudes];
   const free = ["openrouter/z-ai/glm-5.3:free", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"];
   return hasSecret(env, "OPENROUTER_API_KEY") || paid.length === 0 ? [...paid, ...free] : paid;
 }
@@ -75,7 +109,7 @@ export function command(model: string, resume: boolean, effort = "low"): string 
 export const limitPattern = (model: string) =>
   source(model).engine === "claude"
     ? `^\\{"type":"rate_limit_event","rate_limit_info":\\{("status":"rejected"|.*"isUsingOverage":true)`
-    : `(stream error|"type":"error").*(usage limit|rate limit|quota|insufficient credit)`;
+    : `(stream error|"type":"error").*(usage limit|rate limit|quota|insufficient credit|budget)`;
 
 /** Claude no escribe nada mientras piensa o corre la suite: necesita más margen antes de darlo por colgado. */
 export const stallSeconds = (model: string) => (source(model).engine === "claude" ? 660 : 300);

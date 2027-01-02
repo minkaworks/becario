@@ -12,7 +12,7 @@ test("los cambios del setup no se le atribuyen al modelo, y se puede volver a es
   };
   const collector = join(mkdtempSync(join(tmpdir(), "becario-")), "cambios.mjs");
   copyFileSync(join(import.meta.dir, "../vm/cambios.mjs.txt"), collector);
-  const added = () => JSON.parse(sh(`${process.execPath} ${collector} becario-base`)).map((c: any) => [c.path, c.added]);
+  const added = () => JSON.parse(sh(`${process.execPath} ${collector} becario-base`)).map((c: { path: string; added: number }) => [c.path, c.added]);
   const changed = () => JSON.parse(sh(`${process.execPath} ${collector} becario-base`)).map((c: any) => [c.path, c.content]);
   sh(`git init -q; echo '{}' > package.json; echo a > a.txt; echo b > b.txt; git add -A; git -c user.name=x -c user.email=x@x commit -qm uno
     echo '{"x":1}' > package.json; echo lock > bun.lock

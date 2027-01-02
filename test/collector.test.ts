@@ -12,6 +12,7 @@ test("los cambios del setup no se le atribuyen al modelo, y se puede volver a es
   };
   const collector = join(mkdtempSync(join(tmpdir(), "becario-")), "cambios.mjs");
   copyFileSync(join(import.meta.dir, "../vm/cambios.mjs.txt"), collector);
+  const added = () => JSON.parse(sh(`${process.execPath} ${collector} becario-base`)).map((c: { path: string; added: number }) => [c.path, c.added]);
   const changed = () => JSON.parse(sh(`${process.execPath} ${collector} becario-base`)).map((c: any) => [c.path, c.content]);
   sh(`git init -q; echo '{}' > package.json; echo a > a.txt; echo b > b.txt; git add -A; git -c user.name=x -c user.email=x@x commit -qm uno
     echo '{"x":1}' > package.json; echo lock > bun.lock
@@ -19,6 +20,11 @@ test("los cambios del setup no se le atribuyen al modelo, y se puede volver a es
   expect(changed()).toEqual([]);
   sh("echo cambio > a.txt; rm b.txt; echo n > nuevo.txt");
   expect(changed()).toEqual([["a.txt", "cambio\n"], ["b.txt", null], ["nuevo.txt", "n\n"]]);
+  // «+» más el texto de cada línea agregada.
+  expect(added()).toEqual([["a.txt", 7], ["b.txt", 0], ["nuevo.txt", 2]]);
   sh("git read-tree --reset -u becario-base && git clean -fdq");
   expect(sh("ls; cat package.json a.txt")).toBe('a.txt\nb.txt\nbun.lock\npackage.json\n{"x":1}\na\n');
+  // Una línea en un archivo grande es un cambio chico.
+  sh("seq 1 99999 > grande.txt; git add -A; git update-ref refs/tags/becario-base $(git write-tree); echo fin >> grande.txt");
+  expect(added()).toEqual([["grande.txt", 4]]);
 });

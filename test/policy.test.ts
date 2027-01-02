@@ -37,7 +37,11 @@ test.each([
 test("rechaza enlaces simbólicos, submódulos y cambios enormes", () => {
   expect(() => parseChanges(file({ mode: "120000" }))).toThrow();
   expect(() => parseChanges(file({ mode: "160000" }))).toThrow();
-  expect(() => parseChanges(file({ content: "x".repeat(300_001) }))).toThrow();
+  expect(() => parseChanges(file({ path: "src/a.ts", content: "x".repeat(300_001) }))).toThrow("src/a.ts, que suma 301 KB");
+  // Cuenta lo escrito, no el archivo; y si la VM miente, el archivo entero también tiene tope.
+  expect(parseChanges(file({ content: "x".repeat(400_000), added: 20 }))).toHaveLength(1);
+  expect(() => parseChanges(file({ content: "x".repeat(400_000), added: 300_001 }))).toThrow("demasiado grande");
+  expect(() => parseChanges(file({ content: "x".repeat(5_000_001), added: 0 }))).toThrow("demasiado grande");
   expect(() => parseChanges(JSON.stringify(Array.from({ length: 16 }, (_, i) => ({ path: `${i}.go`, mode: "100644", content: "" }))))).toThrow();
   expect(() => parseChanges("{}")).toThrow();
 });

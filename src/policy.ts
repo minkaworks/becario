@@ -30,7 +30,9 @@ export function approvedRemarks(all: Remark[], writers: Set<string>, since: stri
 export const canWrite = (permission: string) => ["admin", "maintain", "write"].includes(permission);
 
 const MAX_FILES = 15;
-const MAX_BYTES = 300_000;
+/** Lo que escribió el modelo, y los archivos enteros que se suben. Lo primero lo mide la VM, que puede mentir; lo segundo no. */
+const MAX_ADDED = 300_000;
+const MAX_BYTES = 5_000_000;
 // Archivos que ejecutan algo en CI, en la máquina de quien revisa o en su agente.
 const FORBIDDEN = [
   /^\.github\//i, /^\.gitlab-ci/i, /^\.circleci\//i, /(^|\/)\.git(\/|$|modules$|attributes$)/i, /(^|\/)\.husky\//i,
@@ -45,9 +47,10 @@ export function parseChanges(raw: string): Change[] {
   if (!Array.isArray(list)) throw new Error("la VM no devolvió una lista");
   if (list.length > MAX_FILES) throw new Error(`cambió ${list.length} archivos; el máximo es ${MAX_FILES}`);
   let bytes = 0;
+  let written = 0;
   const seen = new Set<string>();
   return list.map((item) => {
-    const { path, mode, content } = item as Record<string, unknown>;
+    const { path, mode, content, added } = item as Record<string, unknown>;
     if (typeof path !== "string" || !/^[\w.@+ \-/[\]()]+$/.test(path) || path.split("/").some((p) => p === "" || p === "." || p === ".."))
       throw new Error("ruta inválida");
     if (FORBIDDEN.some((re) => re.test(path))) throw new Error(`no puede tocar ${path}`);
@@ -55,8 +58,11 @@ export function parseChanges(raw: string): Change[] {
     seen.add(path);
     if (mode !== "100644" && mode !== "100755") throw new Error(`${path} no es un archivo normal`);
     if (content !== null && typeof content !== "string") throw new Error(`${path} no tiene contenido`);
-    bytes += content?.length ?? 0;
-    if (bytes > MAX_BYTES) throw new Error("el cambio es demasiado grande");
+    const size = content?.length ?? 0;
+    const own = typeof added === "number" ? added : size;
+    bytes += size;
+    written += own;
+    if (bytes > MAX_BYTES || written > MAX_ADDED) throw new Error(`el cambio es demasiado grande: se pasa con ${path}, que suma ${Math.ceil(own / 1000)} KB`);
     return { path, mode, content };
   });
 }

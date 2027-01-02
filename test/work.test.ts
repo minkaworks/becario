@@ -621,6 +621,7 @@ test("el setup baja solo los repos autorizados, con un permiso aparte que muere 
 test("un paso que falla en medio del setup detiene el trabajo", async () => {
   const setup = async (command: string) => {
     vm.limits = [];
+    issue.labels = ["becario"];
     plan({ agent: [{ say: "listo" }], changes: [[fix, spec]], suite: [0, 1] });
     await runJob(new GitHub("o/r", async () => "t"), { ...repo, setup: command }, { repo: "o/r", number: 7, pull: false });
     const { script } = vm.limits.find((l) => l.script.includes("PRIMERO"))!;
